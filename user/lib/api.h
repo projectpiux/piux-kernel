@@ -45,6 +45,7 @@ int user_ipc_send(int target_pid, const void *message);
 void user_getargs(char *buffer, uint32_t capacity);
 void user_exit(int status) __attribute__((noreturn));
 int user_write(const char *buffer, int length);
+int user_write_fd(int fd, const char *buffer, int length);
 int user_open(const char *path, int flags);
 int user_read(int fd, void *buffer, int length);
 int user_close(int fd);

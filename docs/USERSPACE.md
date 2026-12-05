@@ -110,8 +110,21 @@ Limits:
 `user/apps/filemanager/` is a built-in window (`X-Piux-Builtin=filemanager`).
 It browses the folder in `$HOME` (or `/`), shows folders and files as icons,
 and creates folders and files, renames, deletes (folders recursively, up to
-six levels deep) and opens files with `nano` in the Terminal. Every path it
-uses is absolute. `/proc` and `/dev` are read-only.
+six levels deep) and opens files with the default program of their type, read
+from `mimeapps.list` (`text/plain` names `texteditor.desktop`, the Notepad).
+Files of a type with no default are printed in the Terminal with `cat`. Every
+path it uses is absolute. `/proc` and `/dev` are read-only.
+
+## Notepad
+
+`user/apps/notepad/` is a built-in window (`X-Piux-Builtin=notepad`, in
+`share/applications/texteditor.desktop`). It edits one text file at a time:
+Ctrl+O opens a file by its absolute path, Ctrl+S saves it (and asks for a path
+when the text has none). Opening a file replaces the text on screen only when
+there are no unsaved changes; otherwise the window refuses until they are saved.
+Files larger than 8 KiB or with NUL bytes are refused. Saving writes
+`<file>.piux-tmp` first and then replaces the file, because ext2 cannot shrink
+a file in place.
 
 The kernel calls it relies on are `SYS_UNLINK` (35), `SYS_RMDIR` (36) and
 `SYS_RENAME` (37), wrapped as `user_unlink`, `user_rmdir` and `user_rename`.

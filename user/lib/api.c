@@ -91,6 +91,10 @@ int user_write(const char *buffer, int length) {
     return syscall_invoke(SYS_WRITE, 1, (uint32_t)(uintptr_t)buffer, (uint32_t)length);
 }
 
+int user_write_fd(int fd, const char *buffer, int length) {
+    return syscall_invoke(SYS_WRITE, (uint32_t)fd, (uint32_t)(uintptr_t)buffer, (uint32_t)length);
+}
+
 int user_open(const char *path, int flags) {
     return syscall_invoke(SYS_OPEN, (uint32_t)(uintptr_t)path, (uint32_t)flags, 0);
 }

@@ -305,5 +305,6 @@ const app_definition_t terminal_application = {
     terminal_render,
     terminal_handle_event,
     terminal_shutdown,
-    terminal_tick
+    terminal_tick,
+    0
 };

@@ -351,5 +351,6 @@ const app_definition_t about_application = {
     about_render,
     about_handle_event,
     about_shutdown,
-    about_tick
+    about_tick,
+    0
 };

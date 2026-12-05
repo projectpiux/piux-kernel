@@ -367,6 +367,18 @@ static int launch_application(const app_definition_t *application) {
     return 0;
 }
 
+/* Opens a file in a built-in window: the window is started, or focused when
+   it is already open, and then shows the file. Returns 0 or -1. */
+int desktop_open_builtin(const app_definition_t *application, const char *path) {
+    int index;
+    if (!application || !application->open_path || !path) return -1;
+    if (launch_application(application) < 0) return -1;
+    for (index = 0; index < window_count; index++)
+        if (windows[index].open && windows[index].application == application) break;
+    if (index >= window_count) return -1;
+    return application->open_path(&windows[index].context, path);
+}
+
 static int top_window_at(int x, int y) {
     for (int k = z_count - 1; k >= 0; k--) {
         int index = z_order[k];

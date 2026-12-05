@@ -21,4 +21,8 @@ typedef struct {
 
 int desktop_run(void);
 
+/* Opens path in the built-in window of application (see desktop.c). Returns
+   0 when the window shows the file, -1 otherwise. */
+int desktop_open_builtin(const app_definition_t *application, const char *path);
+
 #endif

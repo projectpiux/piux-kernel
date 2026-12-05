@@ -1,2 +1,3 @@
 [Default Applications]
 inode/directory=filemanager.desktop
+text/plain=texteditor.desktop;

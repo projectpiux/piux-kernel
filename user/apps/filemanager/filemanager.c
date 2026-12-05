@@ -4,12 +4,14 @@
 #include "../../lib/api.h"
 #include "../../../kernel/fs/vfs.h"
 #include "../../lib/mime.h"
+#include "../../desktop/desktop.h"
 #include "../../desktop/desktop_entries.h"
 
 /*
  * "File Manager": the folder of the current path as a grid of icons.
  *
- *   mouse     click selects, double click opens (folder: enter it, file: nano),
+ *   mouse     click selects, double click opens (folder: enter it, file: the
+ *             program that mimeapps.list names for its type),
  *             toolbar buttons act on the selection, the path bar takes a path,
  *             wheel scrolls
  *   keys      arrows move, Enter opens, Backspace goes up, Del deletes,
@@ -482,8 +484,17 @@ static const char *mime_for_name(const char *name) {
     return "application/octet-stream";
 }
 
-/* Opens a file with the program that mimeapps.list names for its type. Falls
-   back to showing it with cat in the Terminal when no program is set. */
+/* The command line is typed into a shell or started by the desktop: paths
+   with spaces or quotes are refused there. */
+static int path_is_shell_safe(const char *path) {
+    return !text_contains(path, ' ') && !text_contains(path, '\'') &&
+           !text_contains(path, '"') && !text_contains(path, '\\');
+}
+
+/* Opens a file with the program that mimeapps.list names for its type (the
+   user file first, then /etc/xdg): a built-in window, a program started by
+   the desktop, or a command typed into a Terminal. Falls back to showing the
+   file with cat in the Terminal when no program is set. */
 static void open_file(fm_state_t *state, int index) {
     char path[FM_PATH_LIMIT];
     char command[FM_PATH_LIMIT + 8];
@@ -493,30 +504,37 @@ static void open_file(fm_state_t *state, int index) {
         set_message(state, "Path is too long", 1);
         return;
     }
-    if (text_contains(path, ' ') || text_contains(path, '\'') || text_contains(path, '"') ||
-        text_contains(path, '\\')) {
-        set_message(state, "Paths with spaces or quotes can not be opened from here", 1);
-        return;
-    }
     if (mime_default_application(mime_for_name(name), handler, sizeof handler) == 0) {
         int count = desktop_entries_count();
         for (int entry = 0; entry < count; entry++) {
             const desktop_entry_t *item = desktop_entries_get(entry);
             if (!item || !text_equal(item->id, handler)) continue;
             if (item->builtin) {
-                set_message(state, "The default program is a built-in window: not supported yet", 1);
+                if (desktop_open_builtin(item->builtin, path) == 0) set_message(state, "Opened", 0);
+                else set_message(state, "Could not open it: not text, too large, or unsaved changes are open", 1);
+                return;
+            }
+            if (!path_is_shell_safe(path)) {
+                set_message(state, "Paths with spaces or quotes can not be opened from here", 1);
                 return;
             }
             text_copy(command, item->exec, sizeof command);
             text_append(command, sizeof command, " ");
             text_append(command, sizeof command, path);
-            if (desktop_entry_spawn(command) == 0) {
+            if (item->terminal) {
+                if (terminal_run_command(command) == 0) set_message(state, "Started in the Terminal", 0);
+                else set_message(state, "Open a Terminal window first, and let its command finish", 1);
+            } else if (desktop_entry_spawn(command) == 0) {
                 set_message(state, "Opened with the default program", 0);
             } else {
                 set_message(state, "Could not start the default program", 1);
             }
             return;
         }
+    }
+    if (!path_is_shell_safe(path)) {
+        set_message(state, "Paths with spaces or quotes can not be opened from here", 1);
+        return;
     }
     text_copy(command, "cat ", sizeof command);
     text_append(command, sizeof command, path);
@@ -1108,5 +1126,6 @@ const app_definition_t filemanager_application = {
     filemanager_render,
     filemanager_handle_event,
     filemanager_shutdown,
+    0,
     0
 };

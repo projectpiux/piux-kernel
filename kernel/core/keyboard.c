@@ -168,6 +168,7 @@ static int keyboard_decode_scancode(uint8_t scancode) {
             else if (scancode == 0x30) result = 26;
             else if (scancode == 0x17) result = 9;
             else if (scancode == 0x23) result = 16;
+            else if (scancode == 0x18) result = 15;   /* Ctrl+O */
         } else if (scancode < 60) {
             const char *table = keyboard_lookup_table(shift_pressed);
             char ascii = table[scancode];

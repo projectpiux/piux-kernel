@@ -40,6 +40,10 @@ typedef struct app_definition {
        work (for example collecting job output). Returns 1 when the window
        content changed and must be redrawn; may be NULL. */
     int (*tick)(app_context_t *context);
+    /* Optional: opens a file in a window that is already initialized, for
+       example when the File Manager opens a file with the default program.
+       Returns 0 when the file is shown, -1 when it could not be opened. */
+    int (*open_path)(app_context_t *context, const char *path);
 } app_definition_t;
 
 #endif

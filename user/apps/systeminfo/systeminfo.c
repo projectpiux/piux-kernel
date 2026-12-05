@@ -173,5 +173,6 @@ const app_definition_t systeminfo_application = {
     systeminfo_render,
     systeminfo_handle_event,
     systeminfo_shutdown,
+    0,
     0
 };
