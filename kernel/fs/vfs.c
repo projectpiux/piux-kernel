@@ -566,7 +566,9 @@ int vfs_read(int fd, void *buffer, uint32_t size) {
         if (result < 0) return result;
         done = (uint32_t)result;
     } else {
-        char file_buffer[8192];
+        /* static: an 8 KiB automatic buffer would sit in every vfs_read frame
+           and overflow the 8 KiB kernel stack of the calling process. */
+        static char file_buffer[8192];
         int file_size = ramfs_read_file(descriptors[fd].path, file_buffer, sizeof(file_buffer));
         if (file_size < 0 || descriptors[fd].offset >= (uint32_t)file_size) return 0;
         done = (uint32_t)file_size - descriptors[fd].offset;

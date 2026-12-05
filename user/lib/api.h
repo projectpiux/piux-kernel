@@ -30,6 +30,8 @@ extern int video_pixel_height;
 
 void user_api_init(void);
 int user_get_system_info(syscall_system_info_t *info);
+int user_display_query(syscall_display_info_t *info);
+int user_display_set(const syscall_display_request_t *request);
 int user_get_auth_info(syscall_auth_info_t *info);
 int user_shell_execute(const char *command, char *output, uint32_t capacity);
 
@@ -46,6 +48,11 @@ int user_write(const char *buffer, int length);
 int user_open(const char *path, int flags);
 int user_read(int fd, void *buffer, int length);
 int user_close(int fd);
+int user_listdir(const char *path, char *buffer, uint32_t capacity);
+int user_mkdir(const char *path);
+int user_getenv(const char *name, char *buffer, uint32_t capacity);
+int user_job_poll(uint32_t token, syscall_job_poll_t *poll);
+int user_setenv(const char *name, const char *value);
 
 void video_clear(void);
 void video_put_cell(int column, int row, char character, uint8_t color);

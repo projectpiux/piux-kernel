@@ -9,8 +9,12 @@
 #include "system.h"
 #include "auth.h"
 #include "../fs/ext2.h"
+#include "../fs/procfs.h"
+#include "../fs/ramfs.h"
 #include "../video/shell.h"
+#include "job.h"
 #include "vga_log.h"
+#include "../video/display.h"
 
 extern ext2_filesystem_t fs;
 extern char _os_infos_start[];
@@ -45,6 +49,68 @@ static void shell_output_puts(const char *text) {
 
 static void shell_output_putc(char character) {
     capture_putc(character, active_shell_capture);
+}
+
+/*
+ * Directory listings are formatted here (the ext2, procfs and ramfs code lives
+ * in the core) and copied into the caller's buffer, one entry per line. The
+ * same text the old in-kernel `ls` printed, minus the header the caller adds.
+ *
+ * Returns 0 on success, -1 when the path does not exist and -2 when the path
+ * needs an ext2 filesystem that is not mounted.
+ */
+static shell_capture_t *active_listing;
+
+static void listing_puts(const char *text) {
+    capture_puts(text, active_listing);
+}
+
+static int list_directory(const char *path, shell_capture_t *capture) {
+    active_listing = capture;
+    if (!path[0]) {
+        if (ext2_is_mounted()) {
+            path = ".";
+        } else {
+            ramfs_list_files(listing_puts);
+            active_listing = 0;
+            return 0;
+        }
+    }
+
+    if (path[0] == '/' && path[1] == 'd' && path[2] == 'e' && path[3] == 'v' && path[4] == '\0') {
+        listing_puts("[CHR]  console\n");
+        listing_puts("[CHR]  tty\n");
+        listing_puts("[CHR]  stdin\n");
+        listing_puts("[CHR]  stdout\n");
+        listing_puts("[CHR]  stderr\n");
+        listing_puts("[CHR]  keyboard\n");
+        listing_puts("[CHR]  null\n");
+        listing_puts("[CHR]  zero\n");
+        listing_puts("[BLK]  hda\n");
+        active_listing = 0;
+        return 0;
+    }
+
+    if (procfs_is_proc_path(path) && procfs_node_type(path) == VFS_NODE_DIRECTORY) {
+        procfs_list(listing_puts);
+        active_listing = 0;
+        return 0;
+    }
+
+    if (!ext2_is_mounted()) {
+        active_listing = 0;
+        return -2;
+    }
+    {
+        int result = ext2_print_dir_by_path(path, listing_puts);
+        active_listing = 0;
+        return result < 0 ? -1 : 0;
+    }
+}
+
+static int make_directory(const char *path) {
+    if (!ext2_is_mounted()) return -2;
+    return ext2_create_directory_by_path(path) < 0 ? -1 : 0;
 }
 
 static void copy_fixed_string(char *destination, uint32_t capacity, const char *source) {
@@ -127,6 +193,11 @@ void syscall_dispatch(syscall_registers_t *registers) {
             break;
         case SYS_WRITE:
             if (from_user && !memory_user_range_valid((void *)registers->ecx, registers->edx, 0)) break;
+            if (from_user && (registers->ebx == VFS_FD_STDOUT || registers->ebx == VFS_FD_STDERR) &&
+                process_job_token()) {
+                result = job_write_from_process((const char *)registers->ecx, registers->edx);
+                break;
+            }
             result = vfs_write((int)registers->ebx, (const void *)registers->ecx, registers->edx);
             break;
         case SYS_OPEN:
@@ -282,6 +353,66 @@ void syscall_dispatch(syscall_registers_t *registers) {
             result = 0;
             break;
         }
+        case SYS_LISTDIR: {
+            const char *path = (const char *)(uintptr_t)registers->ebx;
+            char *buffer = (char *)(uintptr_t)registers->ecx;
+            uint32_t capacity = registers->edx;
+            shell_capture_t capture;
+            if (from_user && (!user_string_valid(path) ||
+                (capacity && !memory_user_range_valid(buffer, capacity, 1)))) break;
+            if (!capacity) break;
+            capture.buffer = buffer;
+            capture.capacity = capacity;
+            capture.length = 0;
+            buffer[0] = '\0';
+            result = list_directory(path, &capture);
+            break;
+        }
+        case SYS_GETENV: {
+            const char *name = (const char *)(uintptr_t)registers->ebx;
+            char *buffer = (char *)(uintptr_t)registers->ecx;
+            uint32_t capacity = registers->edx;
+            if (from_user && (!user_string_valid(name) ||
+                (capacity && !memory_user_range_valid(buffer, capacity, 1)))) break;
+            if (!capacity) break;
+            result = process_env_get(name, buffer, capacity);
+            break;
+        }
+        case SYS_SETENV: {
+            const char *name = (const char *)(uintptr_t)registers->ebx;
+            const char *value = (const char *)(uintptr_t)registers->ecx;
+            if (from_user && (!user_string_valid(name) ||
+                (value && !user_string_valid(value)))) break;
+            result = process_env_set(name, value);
+            break;
+        }
+        case SYS_JOB_POLL: {
+            syscall_job_poll_t *user_poll = (syscall_job_poll_t *)(uintptr_t)registers->ecx;
+            syscall_job_poll_t poll;
+            int exited = 0;
+            int exit_status = -1;
+            uint32_t flags = 0;
+            int copied;
+            if (from_user && !memory_user_range_valid(user_poll, sizeof(poll), 1)) break;
+            poll = *user_poll;
+            if (poll.capacity == 0 || (from_user && !memory_user_range_valid(poll.buffer, poll.capacity, 1)))
+                break;
+            copied = job_poll(registers->ebx, process_getpid(), poll.buffer, poll.capacity,
+                              &exited, &exit_status, &flags);
+            if (copied < 0) break;
+            user_poll->state = exited ? SYSCALL_JOB_EXITED : SYSCALL_JOB_RUNNING;
+            user_poll->exit_status = exit_status;
+            user_poll->length = (uint32_t)copied;
+            user_poll->flags = flags;
+            result = 0;
+            break;
+        }
+        case SYS_MKDIR: {
+            const char *path = (const char *)(uintptr_t)registers->ebx;
+            if (from_user && !user_string_valid(path)) break;
+            result = make_directory(path);
+            break;
+        }
         case SYS_SYSTEM_INFO: {
             syscall_system_info_t info = {0};
             const process_t *process = process_current();
@@ -331,6 +462,10 @@ void syscall_dispatch(syscall_registers_t *registers) {
                                                 shell_output_puts, shell_output_putc);
             active_shell_capture = 0;
             {
+                uint32_t started = shell_take_started_job();
+                if (started) result = (int)(SYSCALL_SHELL_JOB_FLAG | started);
+            }
+            {
                 uint32_t copied = 0;
                 if (capture.length > capacity - 1) capture.length = capacity - 1;
                 while (copied < capture.length) {
@@ -338,6 +473,28 @@ void syscall_dispatch(syscall_registers_t *registers) {
                     copied++;
                 }
                 output[copied] = '\0';
+            }
+            break;
+        }
+        case SYS_DISPLAY_QUERY: {
+            syscall_display_info_t *user_info = (syscall_display_info_t *)(uintptr_t)registers->ebx;
+            syscall_display_info_t info;
+            if (from_user && !memory_user_range_valid(user_info, sizeof(*user_info), 1)) break;
+            display_query(&info);
+            *user_info = info;
+            result = 0;
+            break;
+        }
+        case SYS_DISPLAY_SET: {
+            syscall_display_request_t *user_request = (syscall_display_request_t *)(uintptr_t)registers->ebx;
+            syscall_display_request_t request;
+            if (from_user && !memory_user_range_valid(user_request, sizeof(*user_request), 0)) break;
+            request = *user_request;
+            {
+                uint32_t generation = video_mode_generation();
+                result = display_set(&request);
+                /* A new surface restarts the text console. */
+                if (generation != video_mode_generation()) vga_clear();
             }
             break;
         }

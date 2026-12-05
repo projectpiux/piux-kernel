@@ -36,7 +36,7 @@
 
 ## ✨ Overview
 
-Piux is an experimental operating system built to be **read, understood and modified**. It boots through GRUB, switches to a 1280×720 framebuffer, mounts a real ext2 disk and starts **PDE**, its desktop environment, all written in freestanding C and NASM.
+Piux is an experimental operating system built to be **read, understood and modified**. It boots through GRUB, configures the display (480p, 720p or 1080p), mounts a real ext2 disk and starts **PDE**, its desktop environment, all written in freestanding C and NASM.
 
 It follows a rolling-release model with stable ISO snapshots, and every commit can be built into a working system.
 
@@ -45,7 +45,7 @@ It follows a rolling-release model with stable ISO snapshots, and every commit c
 | 🧠 **Kernel** | 32-bit protected mode with paging, interrupts, a timer and user-mode support |
 | 🧩 **Modules** | Relocatable kernel modules (VFS, commands, net, installer) loaded at boot |
 | 💾 **Storage** | ATA disk driver and a read/write ext2 filesystem behind a Unix-like VFS |
-| 🖥️ **Graphics** | Native 1280×720 32-bit framebuffer with software rendering and double buffering |
+| 🖥️ **Graphics** | Native 32-bit framebuffer with 480p/720p/1080p modes, changeable at runtime with `setdisplay`, software rendering and double buffering |
 | 🪟 **Interface** | PDE desktop running in user mode |
 | 🔐 **Accounts** | First-boot installer, login and hashed passwords |
 | 🌐 **Network** | RTL8139 driver and a minimal IP stack, with a built-in package manager |
@@ -171,6 +171,21 @@ Type `help` at any time to list the available commands.
 
 ---
 
+### Display
+
+Piux configures the video mode at boot from `/etc/display` (created automatically on first boot) and changes it live with `setdisplay`:
+
+```bash
+setdisplay            # list the modes and show the current configuration
+setdisplay -r 720     # resolution: 480, 720 or 1080
+setdisplay -fr 60     # refresh rate: 30 or 60
+setdisplay -c         # show the configuration currently applied
+```
+
+Changes apply immediately, without a reboot, and are saved to `/etc/display`. The refresh rate limits how often frames are presented; the scan-out rate itself is set by the display or emulator. Full details, including the hardware limitations, are in [`docs/DISPLAY.md`](docs/DISPLAY.md).
+
+---
+
 ## 🪟 Interfaces
 
 Piux ships with PDE, a mouse- and keyboard-driven desktop whose interface and registered apps run in user mode.
@@ -193,13 +208,13 @@ Piux ships with PDE, a mouse- and keyboard-driven desktop whose interface and re
 
 **Filesystem.** Everything is exposed through a Unix-like VFS with file descriptors and device nodes such as `/dev/console` and `/dev/hda`. Piux follows Unix's *everything is a file* philosophy: device nodes (`/dev/console`, `/dev/tty`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/keyboard`, `/dev/null`, `/dev/zero`, `/dev/hda`) and the live kernel state under `/proc` (`/proc/uptime`, `/proc/meminfo`, `/proc/version`, `/proc/cmdline`, `/proc/uname`, `/proc/mounts`, `/proc/net/dev`, `/proc/net/route` and `/proc/<pid>/{status,cmdline,stat,maps,environ}`, plus `/proc/self`) are all opened, read and closed exactly like regular files. `cat /proc/uptime` needs no special case. The ext2 driver is non-journaled and supports direct, single- and double-indirect blocks, file creation, reading, writing and deletion. Without a disk, Piux falls back to RAMFS.
 
-**Processes.** The kernel provides `int 0x80` syscalls, a kernel/user GDT with TSS, isolated page directories and a preemptive round-robin scheduler for ring3 ELF processes. `/sbin/init.elf` runs as PID 1 and is controlled by `initctl` over the PIUX-IPC/1 mailbox protocol (`docs/INIT.md`); if init is missing the kernel starts a recovery shell. The desktop terminal invokes kernel shell handlers through a checked syscall rather than running each command as a separate user process.
+**Processes.** The kernel provides `int 0x80` syscalls, a kernel/user GDT with TSS, isolated page directories and a preemptive round-robin scheduler for ring3 ELF processes. `/sbin/init.elf` runs as PID 1 and is controlled by `initctl` over the PIUX-IPC/1 mailbox protocol (`docs/INIT.md`); if init is missing the kernel starts a recovery shell. The desktop terminal sends each command line to the kernel shell through a checked syscall. Shell built-ins run as kernel handlers. The coreutils (`ls`, `cat`, `echo`, `touch`, `mkdir`, `setdisplay`) and other programs are user-space ELF files in `/usr/bin`, found through the `PATH` environment variable and run as background jobs, so the desktop keeps responding while they run (see `docs/USERSPACE.md`).
 
 **Ports.** CPU-specific code (boot stub, linker script, toolchain flags, architecture description) is isolated under `arch/<name>/`; `make ARCH=<name>` selects the port and builds into `build/<name>/`. Only the `x86` (i386) port exists for now, and the rest of the kernel is shared across ports. See `docs/ARCH.md`.
 
 **Modules.** The core binary is small on purpose: the VFS, the command table, the network stack and the installer are built as relocatable modules (`/lib/modules/*.mod`) that the kernel links into itself at boot through its own ELF loader and kernel-symbol table. They run in kernel mode, in the same address space, but are versioned, dependency-ordered and reloadable — a monolithic kernel with a clean core/module boundary. See `docs/MODULES.md`.
 
-**Graphics.** Text is rendered directly into the framebuffer with a software bitmap font. The interfaces draw into a back buffer and present complete frames, which avoids flicker.
+**Graphics.** Text is rendered directly into the framebuffer with a software bitmap font. The interfaces draw into a back buffer and present complete frames, which avoids flicker. The display module (`kernel/video/display.c`) owns the mode table, the automatic detection (Bochs VBE/BGA), the `/etc/display` file and the live mode change; `setdisplay` is only its front end. See `docs/DISPLAY.md`.
 
 **Network.** A polling-mode RTL8139 driver with ARP, IPv4, ICMP, UDP and a minimal single-connection TCP client, enough for HTTP downloads and the `pix` package manager.
 

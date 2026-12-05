@@ -85,6 +85,7 @@ static struct video_gpu_info gpu_info;
 static int gpu_present;
 static const struct video_driver *registered_drivers[VIDEO_MAX_DRIVERS];
 static int registered_count;
+static uint32_t mode_generation;
 static const struct video_driver *active_driver;
 static int accel_pending;
 
@@ -602,6 +603,7 @@ static int pci_find_display(struct video_gpu_info *out) {
 #define BGA_REG_VIRT_WIDTH 6
 #define BGA_REG_X_OFFSET 8
 #define BGA_REG_Y_OFFSET 9
+#define BGA_REG_VIDEO_MEMORY_64K 10
 #define BGA_ENABLED 0x01
 #define BGA_LFB_ENABLED 0x40
 
@@ -634,7 +636,7 @@ static void default_layout(uint8_t bpp, struct video_surface_info *s) {
 }
 
 static int bga_set_mode(uint32_t width, uint32_t height, uint8_t bpp, struct video_surface_info *out) {
-    uint16_t old_enable, old_x, old_y, old_bpp;
+    uint16_t old_enable, old_x, old_y, old_bpp, granted_x, granted_y;
     uint64_t base;
     uint32_t bar0, command;
     if (!gpu_present || !out) return 0;
@@ -665,7 +667,11 @@ static int bga_set_mode(uint32_t width, uint32_t height, uint8_t bpp, struct vid
     bga_write(BGA_REG_Y_OFFSET, 0);
     bga_write(BGA_REG_ENABLE, BGA_ENABLED | BGA_LFB_ENABLED);
 
-    if (bga_read(BGA_REG_XRES) != width || bga_read(BGA_REG_YRES) != height || bga_read(BGA_REG_BPP) != bpp) {
+    granted_x = bga_read(BGA_REG_XRES);
+    granted_y = bga_read(BGA_REG_YRES);
+    /* The DISPI hardware may round XRES down to a multiple of 8; accept that
+       and report the geometry it really granted. */
+    if (!(granted_x == width || granted_x == (width & ~7u)) || granted_y != height || bga_read(BGA_REG_BPP) != bpp) {
         bga_write(BGA_REG_ENABLE, 0);
         bga_write(BGA_REG_XRES, old_x);
         bga_write(BGA_REG_YRES, old_y);
@@ -675,24 +681,38 @@ static int bga_set_mode(uint32_t width, uint32_t height, uint8_t bpp, struct vid
         return 0;
     }
     {
-        uint32_t virt = bga_read(BGA_REG_VIRT_WIDTH);
-        if (virt < width) virt = width;
+        uint32_t virt;
+        /* Make the scanline stride match the width the hardware granted, and
+           use the readback value as the pitch. */
+        bga_write(BGA_REG_VIRT_WIDTH, granted_x);
+        virt = bga_read(BGA_REG_VIRT_WIDTH);
+        if (virt < granted_x) virt = granted_x;
         out->base = (uint8_t *)(uintptr_t)base;
         out->pitch = virt * ((bpp + 7u) >> 3);
-        out->width = width;
-        out->height = height;
+        out->width = granted_x;
+        out->height = granted_y;
         out->bpp = bpp;
         default_layout(bpp, out);
     }
     return 1;
 }
 
+static int bga_supports_mode(uint32_t width, uint32_t height, uint8_t bpp) {
+    uint64_t needed, vram;
+    if (!VIDEO_X86 || !gpu_present) return 0;
+    if (width < 320 || height < 200 || width > 0xFFFF || height > 0xFFFF) return 0;
+    if (bpp != 15 && bpp != 16 && bpp != 24 && bpp != 32) return 0;
+    vram = (uint64_t)bga_read(BGA_REG_VIDEO_MEMORY_64K) * 65536u;
+    needed = (uint64_t)width * height * ((bpp + 7u) >> 3);
+    return vram != 0 && needed <= vram;
+}
+
 static const struct video_driver driver_bga = {
-    "bochs-bga", bga_probe, bga_set_mode, 0, 0, 0
+    "bochs-bga", bga_probe, bga_set_mode, 0, 0, 0, bga_supports_mode
 };
 
 static const struct video_driver driver_generic = {
-    "generic-linear-fb", 0, 0, 0, 0, 0
+    "generic-linear-fb", 0, 0, 0, 0, 0, 0
 };
 
 static void set_active_driver(const struct video_driver *driver) {
@@ -810,8 +830,18 @@ static int surface_apply(const struct video_surface_info *info) {
     video_columns = (int)(fb.width / VIDEO_CELL_WIDTH);
     video_rows = (int)(fb.height / VIDEO_CELL_HEIGHT);
     video_framebuffer_ready = 1;
+    mode_generation++;
     video_clear();
     return 1;
+}
+
+uint32_t video_mode_generation(void) {
+    return mode_generation;
+}
+
+int video_mode_supported(uint32_t width, uint32_t height, uint8_t bpp) {
+    if (!active_driver || !active_driver->supports_mode) return 0;
+    return active_driver->supports_mode(width, height, bpp);
 }
 
 int video_set_mode(uint32_t width, uint32_t height, uint8_t bpp) {

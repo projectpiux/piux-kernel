@@ -12,19 +12,15 @@
 ├── banner.png
 ├── bin
 │   ├── about.c
-│   ├── cat.c
 │   ├── cd.c
 │   ├── clear.c
 │   ├── commands.c
 │   ├── commands.h
 │   ├── desktop.c
-│   ├── echo.c
 │   ├── fs.c
 │   ├── help.c
 │   ├── initctl.c
 │   ├── initctl_sh.c
-│   ├── ls.c
-│   ├── mkdir.c
 │   ├── nano.c
 │   ├── net.c
 │   ├── numix.c
@@ -33,7 +29,6 @@
 │   ├── run.c
 │   ├── shutdown.c
 │   ├── top.c
-│   └── touch.c
 ├── CONTRIBUTING.md
 ├── docs
 │   ├── ARCH.md
@@ -78,6 +73,8 @@
 │   │   ├── mouse.h
 │   │   ├── net_module.h
 │   │   ├── piux_module.h
+│   │   ├── job.c
+│   │   ├── job.h
 │   │   ├── process.c
 │   │   ├── process.h
 │   │   ├── switch.asm
@@ -180,6 +177,13 @@
     │   ├── taskbar.c
     │   ├── taskbar.h
     │   └── video.h
+    ├── coreutils
+    │   ├── cat.c
+    │   ├── common.h
+    │   ├── echo.c
+    │   ├── ls.c
+    │   ├── mkdir.c
+    │   └── touch.c
     ├── hello.c
     ├── isolation_test.c
     ├── lib

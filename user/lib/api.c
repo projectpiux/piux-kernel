@@ -103,6 +103,29 @@ int user_close(int fd) {
     return syscall_invoke(SYS_CLOSE, (uint32_t)fd, 0, 0);
 }
 
+int user_listdir(const char *path, char *buffer, uint32_t capacity) {
+    return syscall_invoke(SYS_LISTDIR, (uint32_t)(uintptr_t)path,
+                          (uint32_t)(uintptr_t)buffer, capacity);
+}
+
+int user_getenv(const char *name, char *buffer, uint32_t capacity) {
+    return syscall_invoke(SYS_GETENV, (uint32_t)(uintptr_t)name,
+                          (uint32_t)(uintptr_t)buffer, capacity);
+}
+
+int user_job_poll(uint32_t token, syscall_job_poll_t *poll) {
+    return syscall_invoke(SYS_JOB_POLL, token, (uint32_t)(uintptr_t)poll, 0);
+}
+
+int user_setenv(const char *name, const char *value) {
+    return syscall_invoke(SYS_SETENV, (uint32_t)(uintptr_t)name,
+                          (uint32_t)(uintptr_t)value, 0);
+}
+
+int user_mkdir(const char *path) {
+    return syscall_invoke(SYS_MKDIR, (uint32_t)(uintptr_t)path, 0, 0);
+}
+
 void video_clear(void) {
     flush_video_batch();
     syscall_invoke(SYS_VIDEO_CLEAR, 0, 0, 0);
@@ -159,6 +182,14 @@ void video_present(void) {
 void video_present_region(void) {
     flush_video_batch();
     syscall_invoke(SYS_VIDEO_PRESENT, 1, 0, 0);
+}
+
+int user_display_query(syscall_display_info_t *info) {
+    return syscall_invoke(SYS_DISPLAY_QUERY, (uint32_t)(uintptr_t)info, 0, 0);
+}
+
+int user_display_set(const syscall_display_request_t *request) {
+    return syscall_invoke(SYS_DISPLAY_SET, (uint32_t)(uintptr_t)request, 0, 0);
 }
 
 int keyboard_try_read_char(void) {

@@ -16,6 +16,10 @@ typedef struct {
     int input_length;
     int line_width;
     int scroll_offset;
+    /* Background job started by the last command (job_running = 0 when none).
+       The prompt comes back when it finishes. */
+    uint32_t job_token;
+    int job_running;
 } terminal_state_t;
 
 static terminal_state_t terminal;
@@ -160,18 +164,74 @@ static int input_is_clear(const char *input) {
            (input[start + 5] == '\0' || input[start + 5] == ' ');
 }
 
+static void terminal_put_number(int value) {
+    char digits[12];
+    int length = 0;
+    unsigned int magnitude = value < 0 ? (unsigned int)(-value) : (unsigned int)value;
+    if (value < 0) terminal_putc('-');
+    do {
+        digits[length++] = (char)('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude > 0);
+    while (length > 0) terminal_putc(digits[--length]);
+}
+
 static void terminal_submit(void) {
     char command[TERMINAL_MAX_INPUT];
     char output[1024];
+    int result;
     copy_text(command, terminal.input, sizeof(command));
     terminal_putc('\n');
     if (input_is_clear(command)) terminal_clear_output();
     terminal.input_length = 0;
     terminal.input[0] = '\0';
     output[0] = '\0';
-    user_shell_execute(command, output, sizeof(output));
+    result = user_shell_execute(command, output, sizeof(output));
+    if (result >= 0 && ((uint32_t)result & SYSCALL_SHELL_JOB_FLAG)) {
+        /* The program runs in the background: its output arrives through
+           terminal_tick and the prompt comes back when it exits. */
+        terminal.job_token = (uint32_t)result & ~SYSCALL_SHELL_JOB_FLAG;
+        terminal.job_running = 1;
+        return;
+    }
     terminal_puts(output);
     terminal_prompt();
+}
+
+/*
+ * Collects the output of the background job, if one is running. It runs once
+ * per desktop loop iteration and never blocks, so the desktop keeps answering.
+ */
+static int terminal_tick(app_context_t *context) {
+    char chunk[128];
+    syscall_job_poll_t poll;
+    int changed = 0;
+    (void)context;
+    if (!terminal.job_running) return 0;
+    poll.capacity = sizeof(chunk);
+    poll.buffer = chunk;
+    poll.state = SYSCALL_JOB_RUNNING;
+    poll.exit_status = -1;
+    poll.length = 0;
+    poll.flags = 0;
+    if (user_job_poll(terminal.job_token, &poll) < 0) {
+        terminal.job_running = 0;
+        terminal_prompt();
+        return 1;
+    }
+    for (uint32_t index = 0; index < poll.length; index++) terminal_putc(chunk[index]);
+    changed = poll.length > 0;
+    if (poll.state == SYSCALL_JOB_EXITED && poll.length < sizeof(chunk)) {
+        changed = 1;
+        if (poll.flags & SYSCALL_JOB_FLAG_REPORT_STATUS) {
+            terminal_puts("Program exited with status ");
+            terminal_put_number(poll.exit_status);
+            terminal_putc('\n');
+        }
+        terminal.job_running = 0;
+        terminal_prompt();
+    }
+    return changed;
 }
 
 static void terminal_replace_input(const char *text) {
@@ -196,6 +256,8 @@ static void terminal_handle_event(app_context_t *context, const app_event_t *eve
         return;
     }
     if (event->type != APP_EVENT_KEY) return;
+    /* Input is ignored while a background job runs; its output is still shown. */
+    if (terminal.job_running) return;
     if (event->key == '\n') {
         if (terminal.input_length > 0) {
             if (history_count < 8) copy_text(history[history_count++], terminal.input, TERMINAL_MAX_INPUT);
@@ -235,5 +297,6 @@ const app_definition_t terminal_application = {
     terminal_initialize,
     terminal_render,
     terminal_handle_event,
-    terminal_shutdown
+    terminal_shutdown,
+    terminal_tick
 };

@@ -58,12 +58,16 @@ struct video_driver {
     int (*fill_rect)(int x, int y, int width, int height, uint32_t pixel);
     int (*copy_rect)(int src_x, int src_y, int dst_x, int dst_y, int width, int height);
     void (*sync)(void);
+    /* Non-destructive check: can this driver scan out w x h at bpp bits? */
+    int (*supports_mode)(uint32_t width, uint32_t height, uint8_t bpp);
 };
 
 int video_register_driver(const struct video_driver *driver);
 const char *video_driver_name(void);
 const struct video_gpu_info *video_gpu_info(void);
 int video_set_mode(uint32_t width, uint32_t height, uint8_t bpp);
+int video_mode_supported(uint32_t width, uint32_t height, uint8_t bpp);
+uint32_t video_mode_generation(void);
 
 #ifdef __cplusplus
 }

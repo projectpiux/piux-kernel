@@ -589,6 +589,65 @@ static int pump_mouse(int *redraw) {
     return activity;
 }
 
+static uint32_t known_mode_generation;
+static int pending_present;
+static int pending_redraw;
+static uint32_t display_refresh = 60;
+static uint32_t display_ticks;
+static uint32_t frame_slot = 0xFFFFFFFFu;
+
+/*
+ * Frame pacing: presents are limited to the configured refresh rate, but input
+ * is still read on every loop (a delayed loop would lose keyboard bytes).
+ * Drawing waits for the next slot; the timer runs at 100 Hz.
+ */
+static int frame_due(void) {
+    uint32_t slot;
+    if (display_refresh == 0) return 1;
+    /* ticks * rate / 100 without 64-bit division (no libgcc in user space). */
+    slot = (display_ticks / 100u) * display_refresh + ((display_ticks % 100u) * display_refresh) / 100u;
+    if (slot == frame_slot) return 0;
+    frame_slot = slot;
+    return 1;
+}
+
+/*
+ * Called every loop: refreshes the pacing clock and, when the kernel re-created
+ * the surface (setdisplay or boot-time apply), re-reads the geometry, keeps
+ * windows and the pointer inside the new screen and asks for a full redraw.
+ */
+static int follow_display_mode(int *redraw) {
+    syscall_display_info_t info;
+    int max_height;
+    if (user_display_query(&info) < 0) return 0;
+    display_refresh = info.refresh_rate;
+    display_ticks = info.ticks;
+    if (info.mode_generation == known_mode_generation) return 0;
+    known_mode_generation = info.mode_generation;
+    user_api_init();
+    max_height = video_pixel_height - taskbar_height();
+    for (int index = 0; index < DESKTOP_MAX_WINDOWS; index++) {
+        desktop_window_t *window = &windows[index];
+        if (!window->open) continue;
+        if (window->width > video_pixel_width) window->width = video_pixel_width;
+        if (window->height > max_height) window->height = max_height;
+        if (window->x + window->width > video_pixel_width) window->x = video_pixel_width - window->width;
+        if (window->y + window->height > max_height) window->y = max_height - window->height;
+        if (window->x < 0) window->x = 0;
+        if (window->y < 0) window->y = 0;
+    }
+    if (cursor_pixel_x >= video_pixel_width) cursor_pixel_x = video_pixel_width - 1;
+    if (cursor_pixel_y >= video_pixel_height) cursor_pixel_y = video_pixel_height - 1;
+    if (cursor_pixel_x < 0) cursor_pixel_x = 0;
+    if (cursor_pixel_y < 0) cursor_pixel_y = 0;
+    drag_window = -1;
+    resize_window = -1;
+    dirty_window = -1;
+    cursor_background_valid = 0;
+    *redraw |= REDRAW_FULL;
+    return 1;
+}
+
 static void present_frame(int redraw) {
     if (redraw & REDRAW_FULL) {
         draw_desktop();
@@ -659,11 +718,16 @@ int desktop_run(void) {
     dirty_window = -1;
     launcher_set_open(0);
     mouse_init();
+    {
+        syscall_display_info_t info;
+        known_mode_generation = user_display_query(&info) == 0 ? info.mode_generation : 0;
+    }
     desktop_active = 1;
     draw_desktop();
     while (desktop_active) {
         int redraw = 0;
-        int activity = pump_mouse(&redraw);
+        int activity = follow_display_mode(&redraw);
+        activity |= pump_mouse(&redraw);
         for (int drained = 0; drained < DESKTOP_KEY_DRAIN_LIMIT && desktop_active; drained++) {
             int key = keyboard_try_read_char();
             if (key < 0) break;
@@ -672,8 +736,27 @@ int desktop_run(void) {
             activity = 1;
         }
         if (!desktop_active) break;
-        if (activity) present_frame(redraw);
-        else { syscall_invoke(SYS_YIELD, 0, 0, 0); cpu_relax(); }
+        /* Let open applications advance background work (job output). */
+        for (int index = 0; index < DESKTOP_MAX_WINDOWS; index++) {
+            desktop_window_t *window = &windows[index];
+            if (!window->open || !window->application->tick) continue;
+            if (window->application->tick(&window->context)) {
+                redraw |= REDRAW_FULL;
+                activity = 1;
+            }
+        }
+        if (activity) {
+            pending_present = 1;
+            pending_redraw |= redraw;
+        }
+        if (pending_present && frame_due()) {
+            present_frame(pending_redraw);
+            pending_present = 0;
+            pending_redraw = 0;
+        } else if (!activity) {
+            syscall_invoke(SYS_YIELD, 0, 0, 0);
+            cpu_relax();
+        }
     }
     for (int index = 0; index < window_count; index++)
         if (windows[index].open) close_window(index);

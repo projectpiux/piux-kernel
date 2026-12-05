@@ -5,6 +5,7 @@
 #include "memory.h"
 #include "gdt.h"
 #include "vga_log.h"
+#include "job.h"
 
 typedef enum {
     PROCESS_RESUME_NONE = 0,
@@ -81,6 +82,106 @@ static void copy_args(char *destination, uint32_t capacity, const char *source) 
     destination[index] = '\0';
 }
 
+/* ---- environment blocks ------------------------------------------------ */
+
+static process_t *env_owner(void) {
+    return current_process ? current_process : idle_process;
+}
+
+static uint32_t env_text_length(const char *text) {
+    uint32_t length = 0;
+    while (text[length]) length++;
+    return length;
+}
+
+static int entry_matches(const char *entry, const char *name, uint32_t name_length) {
+    uint32_t index = 0;
+    while (index < name_length && entry[index] == name[index]) index++;
+    return index == name_length && entry[index] == '=';
+}
+
+/* Returns the "NAME=VALUE" entry for name, or 0. */
+static char *env_find(char *block, const char *name) {
+    uint32_t name_length = env_text_length(name);
+    char *entry = block;
+    while (*entry) {
+        if (entry_matches(entry, name, name_length)) return entry;
+        entry += env_text_length(entry) + 1;
+    }
+    return 0;
+}
+
+static void env_remove(char *entry) {
+    char *next = entry + env_text_length(entry) + 1;
+    char *last = next;
+    while (*last) last += env_text_length(last) + 1;
+    /* move everything after the entry, including the final empty string */
+    for (char *source = next, *target = entry; source <= last; source++, target++) *target = *source;
+    for (char *tail = entry + (last - next) + 1; tail <= last; tail++) *tail = '\0';
+}
+
+static int env_append(char *block, const char *name, const char *value) {
+    char *end = block;
+    uint32_t name_length = env_text_length(name);
+    uint32_t value_length = env_text_length(value);
+    uint32_t needed = name_length + 1 + value_length + 1;
+    uint32_t used;
+    while (*end) end += env_text_length(end) + 1;
+    used = (uint32_t)(end - block) + 1;             /* the final empty string */
+    if (used + needed > PROCESS_ENV_SIZE) return -1;
+    for (uint32_t index = 0; index < name_length; index++) end[index] = name[index];
+    end[name_length] = '=';
+    for (uint32_t index = 0; index < value_length; index++) end[name_length + 1 + index] = value[index];
+    end[name_length + 1 + value_length] = '\0';
+    end[needed] = '\0';
+    return 0;
+}
+
+int process_env_valid_name(const char *name) {
+    if (!name || !(name[0] == '_' || (name[0] >= 'A' && name[0] <= 'Z') ||
+                   (name[0] >= 'a' && name[0] <= 'z'))) return 0;
+    for (uint32_t index = 1; name[index]; index++) {
+        char c = name[index];
+        if (!(c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9'))) return 0;
+    }
+    return 1;
+}
+
+int process_env_get(const char *name, char *buffer, uint32_t capacity) {
+    char *entry;
+    uint32_t value_length;
+    if (!process_env_valid_name(name) || !buffer || !capacity) return -1;
+    entry = env_find(env_owner()->env, name);
+    if (!entry) return -1;
+    entry += env_text_length(name) + 1;
+    value_length = env_text_length(entry);
+    if (value_length + 1 > capacity) value_length = capacity - 1;
+    for (uint32_t index = 0; index < value_length; index++) buffer[index] = entry[index];
+    buffer[value_length] = '\0';
+    return (int)value_length;
+}
+
+int process_env_set(const char *name, const char *value) {
+    char *block;
+    char *entry;
+    if (!process_env_valid_name(name)) return -1;
+    block = env_owner()->env;
+    entry = env_find(block, name);
+    if (entry) env_remove(entry);
+    if (!value) return 0;
+    return env_append(block, name, value);
+}
+
+const char *process_env_entry(int index) {
+    char *entry = env_owner()->env;
+    while (*entry && index > 0) {
+        entry += env_text_length(entry) + 1;
+        index--;
+    }
+    return (*entry && index == 0) ? entry : 0;
+}
+
 static process_t *process_by_pid(int pid) {
     if (pid <= 0) return 0;
     for (int index = 0; index < PROCESS_MAX; index++) {
@@ -89,6 +190,34 @@ static process_t *process_by_pid(int pid) {
     }
     return 0;
 }
+
+uint32_t process_job_token(void) {
+    return current_process ? current_process->job_token : 0;
+}
+
+void process_attach_job(int pid, uint32_t token) {
+    process_t *process = process_by_pid(pid);
+    if (process) process->job_token = token;
+}
+
+/* Blocks the current process until process_wake; used by a writer whose job
+   buffer is full. The scheduler runs others in the meantime. */
+void process_block_current(void) {
+    uint32_t flags = interrupts_save_and_disable();
+    if (!scheduler_enabled || !current_process) {
+        interrupts_restore(flags);
+        return;
+    }
+    current_process->state = PROCESS_BLOCKED;
+    process_schedule();
+    interrupts_restore(flags);
+}
+
+void process_wake(int pid) {
+    process_t *process = process_by_pid(pid);
+    if (process && process->state == PROCESS_BLOCKED) process->state = PROCESS_READY;
+}
+
 
 void process_init(void) {
     for (int index = 0; index < PROCESS_MAX; index++) {
@@ -104,6 +233,9 @@ void process_init(void) {
     idle_process->parent_pid = 0;
     idle_process->uid = 0;
     idle_process->state = PROCESS_RUNNING;
+    idle_process->env[0] = '\0';
+    idle_process->job_token = 0;
+    env_append(idle_process->env, "PATH", "/usr/bin");
     copy_name(idle_process->name, "kernel");
     current_process = idle_process;
     next_pid = 1;
@@ -186,6 +318,15 @@ static int spawn_common(const char *path, const char *args, int parent_pid, int 
     process->uid = (uint32_t)auth_current_uid();
     copy_name(process->name, kernel_path);
     copy_args(process->args, sizeof(process->args), kernel_args);
+    /* The child starts with its parent's environment (the kernel shell's
+       own process when spawned from the shell). */
+    {
+        const process_t *parent_env = env_owner();
+        for (uint32_t index = 0; index < PROCESS_ENV_SIZE; index++)
+            process->env[index] = parent_env->env[index];
+    }
+    /* A child writes into its parent's job, so a job covers the whole tree. */
+    process->job_token = env_owner()->job_token;
     process->mailbox_head = 0;
     process->mailbox_count = 0;
     if (memory_user_map_into(&process->address_space,
@@ -281,6 +422,7 @@ static void exit_current_process(int status) {
     process->exit_status = status;
     process->state = PROCESS_ZOMBIE;
     reap_children_of(process);
+    job_release_owned_by(process->pid);
     notify_parent(process);
     vga_log_info("Process %s (pid %d) exited with status %d", process->name, process->pid, status);
     if (process->pid == 1) recovery_requested = 1;
@@ -321,11 +463,16 @@ void process_schedule(void) {
         interrupts_restore(flags);
         return;
     }
-    for (int scan = 0; scan < PROCESS_MAX; scan++) {
-        process_t *candidate = &process_table[scan];
-        if (candidate->state != PROCESS_READY) continue;
-        next = candidate;
-        break;
+    /* Round robin: scan from the slot after the current process, so every
+       ready process gets a turn instead of the lowest index starving the rest. */
+    {
+        int start = previous ? (int)(previous - process_table) + 1 : 0;
+        for (int scan = 0; scan < PROCESS_MAX; scan++) {
+            process_t *candidate = &process_table[(start + scan) % PROCESS_MAX];
+            if (candidate->state != PROCESS_READY) continue;
+            next = candidate;
+            break;
+        }
     }
     if (!next) {
         if (previous && previous != idle_process &&

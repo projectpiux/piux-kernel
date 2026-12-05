@@ -66,9 +66,14 @@ USER_APP_OBJS := $(patsubst user/apps/%.c,$(ARCH_BUILD)/user/apps/%.o,$(USER_APP
 USER_API_OBJ := $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o
 INIT_OBJ := $(ARCH_BUILD)/init/init.o $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 INITCTL_OBJ := $(ARCH_BUILD)/bin/initctl.o $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
+# Coreutils are user-space ELFs installed in /usr/bin and found through PATH.
+COREUTILS := ls cat echo touch mkdir setdisplay
+COREUTILS_ELFS := $(patsubst %,$(ARCH_BUILD)/user/coreutils/%.elf,$(COREUTILS))
+COREUTILS_OBJ := $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 USER_PROGRAMS := $(ARCH_BUILD)/user/hello.elf $(ARCH_BUILD)/user/isolation_test.elf \
                  $(ARCH_BUILD)/user/desktop.elf \
-                 $(ARCH_BUILD)/init/init.elf $(ARCH_BUILD)/bin/initctl.elf
+                 $(ARCH_BUILD)/init/init.elf $(ARCH_BUILD)/bin/initctl.elf \
+                 $(COREUTILS_ELFS)
 
 LOGOS      := $(wildcard kernel/logo/ascii/*/*)
 
@@ -226,6 +231,13 @@ $(ARCH_BUILD)/bin/initctl.o: bin/initctl.c
 $(ARCH_BUILD)/bin/initctl.elf: $(INITCTL_OBJ) user/user.ld
 	$(LD) -T user/user.ld -m $(ARCH_LD_TARGET) -nostdlib -o $@ $(INITCTL_OBJ)
 
+$(ARCH_BUILD)/user/coreutils/%.o: user/coreutils/%.c user/coreutils/common.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(ARCH_BUILD)/user/coreutils/%.elf: $(ARCH_BUILD)/user/coreutils/%.o $(COREUTILS_OBJ) user/user.ld
+	$(LD) -T user/user.ld -m $(ARCH_LD_TARGET) -nostdlib -o $@ $< $(COREUTILS_OBJ)
+
 user-programs: $(USER_PROGRAMS)
 
 install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES)
@@ -244,6 +256,10 @@ install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES)
 	debugfs -w -R "write $(ARCH_BUILD)/init/init.elf /sbin/init.elf" $(DISK)
 	debugfs -w -R "rm /usr/bin/initctl" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write $(ARCH_BUILD)/bin/initctl.elf /usr/bin/initctl" $(DISK)
+	for tool in $(COREUTILS); do \
+	  debugfs -w -R "rm /usr/bin/$$tool" $(DISK) >/dev/null 2>&1 || true; \
+	  debugfs -w -R "write $(ARCH_BUILD)/user/coreutils/$$tool.elf /usr/bin/$$tool" $(DISK) || exit 1; \
+	done
 	debugfs -w -R "mkdir /etc" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "mkdir /etc/piux" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "rm /etc/piux/init.conf" $(DISK) >/dev/null 2>&1 || true

@@ -40,6 +40,7 @@ build/
 │   ├── piux.iso
 │   ├── modules/{vfs,commands,net,installer}.mod
 │   ├── user/{hello,isolation_test,desktop}.elf
+│   ├── user/coreutils/{ls,cat,echo,touch,mkdir}.elf
 │   ├── init/init.elf
 │   └── bin/initctl.elf
 ├── ext2.img              shared disk image (installed per port)

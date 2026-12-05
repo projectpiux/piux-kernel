@@ -12,10 +12,12 @@
 #include "timer.h"
 #include "auth.h"
 #include "../video/video.h"
+#include "../video/display.h"
 #include "system.h"
 #include "../video/shell.h"
 #include "module.h"
 #include "../fs/vfs_core.h"
+#include "job.h"
 #include "../../bin/commands.h"
 #include "../../tui/installer/installer.h"
 #include "vga_log.h"
@@ -378,19 +380,284 @@ static int has_sudo_prefix(const char *text) {
            text[3] == 'o' && text[4] == ' ' && text[5] != '\0';
 }
 
+#define SHELL_EXPANDED_SIZE 256
+#define SHELL_ENV_NAME_SIZE 64
+
+static int file_has_elf_magic(const char *path);
+
+static void copy_text(char *destination, const char *source, uint32_t capacity) {
+    uint32_t index = 0;
+    if (!capacity) return;
+    while (source[index] && index + 1 < capacity) {
+        destination[index] = source[index];
+        index++;
+    }
+    destination[index] = '\0';
+}
+
+static uint32_t shell_text_length(const char *text) {
+    uint32_t length = 0;
+    while (text[length]) length++;
+    return length;
+}
+
+/*
+ * Working buffers are static: the kernel shell runs with interrupts masked
+ * and no process switch, and a process only has an 8 KiB kernel stack.
+ */
+static char shell_line[SHELL_EXPANDED_SIZE];
+static char shell_command_name[SHELL_EXPANDED_SIZE];
+static char shell_parameter[SHELL_EXPANDED_SIZE];
+static char shell_value[SHELL_EXPANDED_SIZE];
+static char shell_search_path[SHELL_EXPANDED_SIZE];
+static char shell_directory[SHELL_EXPANDED_SIZE];
+static char shell_candidate[SHELL_EXPANDED_SIZE];
+static char shell_found_path[SHELL_EXPANDED_SIZE];
+
+static int shell_is_name_start(char c) {
+    return c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static int shell_is_name_char(char c) {
+    return shell_is_name_start(c) || (c >= '0' && c <= '9');
+}
+
+static int shell_append(char *out, uint32_t *length, uint32_t capacity, char character) {
+    if (*length + 1 >= capacity) return -1;
+    out[(*length)++] = character;
+    out[*length] = '\0';
+    return 0;
+}
+
+/*
+ * Expands $NAME and ${NAME} from the process environment. Single quotes keep
+ * their contents literal; double quotes do not change expansion. An unset
+ * variable expands to nothing. Returns -1 when the expanded line does not fit.
+ */
+static int shell_expand_line(const char *line, char *out, uint32_t capacity) {
+    uint32_t length = 0;
+    int single_quoted = 0;
+    out[0] = '\0';
+    for (uint32_t index = 0; line[index];) {
+        char name[SHELL_ENV_NAME_SIZE];
+        uint32_t name_length = 0;
+        uint32_t next = index + 1;
+
+        if (line[index] == '\'') {
+            single_quoted = !single_quoted;
+            if (shell_append(out, &length, capacity, line[index++]) < 0) return -1;
+            continue;
+        }
+        if (single_quoted || line[index] != '$' || !line[next]) {
+            if (shell_append(out, &length, capacity, line[index++]) < 0) return -1;
+            continue;
+        }
+        if (line[next] == '{') {
+            next++;
+            while (line[next] && line[next] != '}' && name_length < sizeof(name) - 1)
+                name[name_length++] = line[next++];
+            if (line[next] != '}') {
+                if (shell_append(out, &length, capacity, line[index++]) < 0) return -1;
+                continue;
+            }
+            next++;
+        } else if (shell_is_name_start(line[next])) {
+            while (shell_is_name_char(line[next]) && name_length < sizeof(name) - 1)
+                name[name_length++] = line[next++];
+        } else {
+            if (shell_append(out, &length, capacity, line[index++]) < 0) return -1;
+            continue;
+        }
+        name[name_length] = '\0';
+        if (process_env_get(name, shell_value, sizeof(shell_value)) >= 0) {
+            for (uint32_t value = 0; shell_value[value]; value++)
+                if (shell_append(out, &length, capacity, shell_value[value]) < 0) return -1;
+        }
+        index = next;
+    }
+    return 0;
+}
+
+/* True for a "NAME=value" word at the start of the line. */
+static int shell_is_assignment(const char *text) {
+    uint32_t index = 0;
+    if (!shell_is_name_start(text[0])) return 0;
+    while (shell_is_name_char(text[index])) index++;
+    return text[index] == '=';
+}
+
+/* Sets NAME from "NAME=value"; one pair of matching quotes around value is removed. */
+static int shell_set_assignment(const char *text, void (*puts)(const char *)) {
+    char name[SHELL_ENV_NAME_SIZE];
+    uint32_t name_length = 0;
+    const char *value;
+    uint32_t length;
+    while (*text != '=' && name_length < sizeof(name) - 1) name[name_length++] = *text++;
+    name[name_length] = '\0';
+    value = text + 1;
+    length = shell_text_length(value);
+    if (length >= 2 && (value[0] == '"' || value[0] == '\'') && value[length - 1] == value[0]) {
+        value++;
+        length -= 2;
+    }
+    if (length >= sizeof(shell_value)) length = sizeof(shell_value) - 1;
+    for (uint32_t index = 0; index < length; index++) shell_value[index] = value[index];
+    shell_value[length] = '\0';
+    if (process_env_set(name, shell_value) < 0) {
+        puts("export: cannot set ");
+        puts(name);
+        puts(" (invalid name or environment full)\n");
+        return -1;
+    }
+    return 1;
+}
+
+static int shell_run_export(const char *arguments, void (*puts)(const char *), void (*putc)(char)) {
+    if (!*arguments) {
+        for (int index = 0; process_env_entry(index); index++) {
+            puts(process_env_entry(index));
+            putc('\n');
+        }
+        return 1;
+    }
+    if (shell_is_assignment(arguments)) return shell_set_assignment(arguments, puts);
+    if (!process_env_valid_name(arguments)) {
+        puts("export: invalid variable name\n");
+        return -1;
+    }
+    return 1;
+}
+
+static int shell_is_regular_file(const char *path) {
+    ext2_inode_t node;
+    int inode = ext2_find_inode_by_path(path);
+    if (inode < 0 || ext2_read_inode((uint32_t)inode, &node) < 0) return 0;
+    return (node.mode & EXT2_S_IFMT) == EXT2_S_IFREG;
+}
+
+/*
+ * Finds the first regular file called `name` in the directories of PATH, in
+ * order. A name containing '/' is used as it is. An empty PATH entry means the
+ * current directory. Returns 1 when found, 0 otherwise.
+ */
+static int shell_locate_command(const char *name, char *found, uint32_t capacity) {
+    const char *cursor;
+    int more = 1;
+
+    if (!ext2_is_mounted()) return 0;
+    for (const char *slash = name; *slash; slash++) {
+        if (*slash == '/') {
+            copy_text(found, name, capacity);
+            return shell_is_regular_file(found);
+        }
+    }
+    if (process_env_get("PATH", shell_search_path, sizeof(shell_search_path)) < 0) return 0;
+    cursor = shell_search_path;
+    while (more) {
+        uint32_t length = 0;
+        while (cursor[0] && cursor[0] != ':') {
+            if (length + 1 < sizeof(shell_directory)) shell_directory[length++] = *cursor;
+            cursor++;
+        }
+        shell_directory[length] = '\0';
+        if (cursor[0] == ':') cursor++;
+        else more = 0;
+
+        copy_text(shell_candidate, length ? shell_directory : ".", sizeof(shell_candidate));
+        {
+            uint32_t base = 0;
+            while (shell_candidate[base]) base++;
+            if (base > 0 && shell_candidate[base - 1] != '/' && base + 1 < sizeof(shell_candidate))
+                shell_candidate[base++] = '/';
+            copy_text(shell_candidate + base, name, sizeof(shell_candidate) - base);
+        }
+        if (shell_is_regular_file(shell_candidate)) {
+            copy_text(found, shell_candidate, capacity);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Job token of the last program started by the shell (0 when none). */
+static uint32_t shell_started_job;
+
+uint32_t shell_take_started_job(void) {
+    uint32_t token = shell_started_job;
+    shell_started_job = 0;
+    return token;
+}
+
+#define SHELL_START_OK 2
+
+/*
+ * Starts a program as a background job owned by the calling process. Its
+ * output is collected by the owner with SYS_JOB_POLL, so the shell returns at
+ * once and the desktop keeps running. Returns SHELL_START_OK or -1.
+ */
+static int shell_start_program(const char *name, const char *path, const char *arguments,
+                               uint32_t flags, void (*puts)(const char *)) {
+    uint32_t token;
+    int pid;
+    if (shell_text_length(arguments) >= PROCESS_ARGS_SIZE) {
+        puts(name);
+        puts(": arguments too long (at most 127 bytes)\n");
+        return -1;
+    }
+    if (!file_has_elf_magic(path)) {
+        puts(name);
+        puts(": cannot execute ");
+        puts(path);
+        puts(": not an ELF executable\n");
+        return -1;
+    }
+    if (!scheduler_is_enabled()) {
+        puts(name);
+        puts(": external commands need the scheduler (not available in recovery mode)\n");
+        return -1;
+    }
+    token = job_start(process_getpid(), flags);
+    if (!token) {
+        puts(name);
+        puts(": too many background jobs running\n");
+        return -1;
+    }
+    pid = process_spawn_user(path, arguments);
+    if (pid < 0) {
+        job_cancel(token);
+        puts(name);
+        puts(": cannot start ");
+        puts(path);
+        puts("\n");
+        return -1;
+    }
+    job_set_root(token, pid);
+    process_attach_job(pid, token);
+    shell_started_job = token;
+    return SHELL_START_OK;
+}
+
+static int run_external_command(const char *name, const char *parameter,
+                                void (*puts)(const char *)) {
+    if (!shell_locate_command(name, shell_found_path, sizeof(shell_found_path))) {
+        puts(name);
+        puts(": command not found (searched PATH: ");
+        puts(shell_search_path);
+        puts(")\n");
+        return -1;
+    }
+    return shell_start_program(name, shell_found_path, parameter, 0, puts);
+}
+
 int shell_execute_command_line(const char *line, void (*puts)(const char *), void (*putc)(char)) {
-    char command_line[SHELL_LINE_SIZE];
-    char command_name[SHELL_LINE_SIZE];
-    char parameter[SHELL_LINE_SIZE];
-    char *text = command_line;
-    int length = 0;
+    char *text;
     int space_pos = -1;
     if (!line) return 0;
-    while (line[length] && length < (int)sizeof(command_line) - 1) {
-        command_line[length] = line[length];
-        length++;
+    if (shell_expand_line(line, shell_line, sizeof(shell_line)) < 0) {
+        puts("line too long after variable expansion\n");
+        return -1;
     }
-    command_line[length] = '\0';
+    text = shell_line;
     while (*text == ' ') text++;
     if (!*text) return 0;
     if (has_sudo_prefix(text)) {
@@ -409,6 +676,15 @@ int shell_execute_command_line(const char *line, void (*puts)(const char *), voi
         return 1;
     }
 
+    if (shell_is_assignment(text)) return shell_set_assignment(text, puts);
+
+    if (text[0] == 'e' && text[1] == 'x' && text[2] == 'p' && text[3] == 'o' &&
+        text[4] == 'r' && text[5] == 't' && (text[6] == '\0' || text[6] == ' ')) {
+        char *arguments = text + 6;
+        while (*arguments == ' ') arguments++;
+        return shell_run_export(arguments, puts, putc);
+    }
+
     if (!core_vfs_ready()) {
         puts("vfs module is not loaded: run 'mod load vfs'.\n");
         return -1;
@@ -420,26 +696,31 @@ int shell_execute_command_line(const char *line, void (*puts)(const char *), voi
         }
     if (space_pos > 0) {
         for (int index = 0; index < space_pos; index++)
-            command_name[index] = text[index];
-        command_name[space_pos] = '\0';
-        strcpy(parameter, text + space_pos + 1);
+            shell_command_name[index] = text[index];
+        shell_command_name[space_pos] = '\0';
+        copy_text(shell_parameter, text + space_pos + 1, sizeof(shell_parameter));
     } else {
-        strcpy(command_name, text);
-        parameter[0] = '\0';
+        copy_text(shell_command_name, text, sizeof(shell_command_name));
+        shell_parameter[0] = '\0';
+    }
+    /* `run <path>` and `initctl <args>` are programs too: they run as background
+       jobs instead of blocking the caller until they exit. */
+    if (!strcmp(shell_command_name, "run") && shell_parameter[0]) {
+        return shell_start_program("run", shell_parameter, "", JOB_FLAG_REPORT_STATUS, puts);
+    }
+    if (!strcmp(shell_command_name, "initctl") && shell_parameter[0]) {
+        return shell_start_program("initctl", "/usr/bin/initctl", shell_parameter, 0, puts);
     }
     {
-        command_t *command = dispatch_command_lookup ? dispatch_command_lookup(command_name) : 0;
+        command_t *command = dispatch_command_lookup ? dispatch_command_lookup(shell_command_name) : 0;
         if (command) {
             vfs_console_putc_t previous_output = vfs_set_console_output(putc);
-            command->handler(parameter, puts, putc);
+            command->handler(shell_parameter, puts, putc);
             vfs_set_console_output(previous_output);
             return 1;
         }
     }
-    puts("Unknown command: ");
-    puts(command_name);
-    putc('\n');
-    return -1;
+    return run_external_command(shell_command_name, shell_parameter, puts);
 }
 
 void shell(void) {
@@ -654,6 +935,7 @@ void kernel_main(uint32_t magic, uint32_t addr) {
     ramfs_init();
     ext2_mount();
     vga_log_info("ext2 mounted=%d", ext2_is_mounted());
+    display_boot();
     keyboard_load_layout_from_config();
     module_init();
     core_symbols_init();

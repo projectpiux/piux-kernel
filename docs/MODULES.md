@@ -150,7 +150,7 @@ files are written into `/lib/modules/` on the ext2 image by `debugfs`.
 | `vfs` | Unix-like VFS: descriptor table, `/dev` nodes, permissions; fills the core dispatch slots | — |
 | `installer` | First-boot TUI installer | — |
 | `net` | ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS helpers | — |
-| `commands` | Shell built-ins (`ls`, `cat`, `nano`, `net`, `pix`, ...) exported through `commands_lookup` | `vfs` |
+| `commands` | Shell built-ins (`help`, `cd`, `nano`, `net`, `pix`, ...) exported through `commands_lookup` | `vfs` |
 
 ### Limitations
 

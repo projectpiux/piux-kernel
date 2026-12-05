@@ -31,8 +31,78 @@ enum {
     SYS_SPAWN = 24,
     SYS_WAIT = 25,
     SYS_IPC = 26,
-    SYS_GETARGS = 27
+    SYS_GETARGS = 27,
+    SYS_LISTDIR = 28,
+    SYS_MKDIR = 29,
+    SYS_GETENV = 30,
+    SYS_SETENV = 31,
+    SYS_JOB_POLL = 32,
+    SYS_DISPLAY_QUERY = 33,
+    SYS_DISPLAY_SET = 34
 };
+
+/* SYS_DISPLAY_QUERY fills this structure. Refresh rates are a software present
+   cadence: the scan-out rate itself belongs to the display (or emulator). */
+#define DISPLAY_MODE_COUNT 3
+#define DISPLAY_REFRESH_COUNT 2
+
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t resolution;            /* 480, 720, 1080 or 0 when not a configured mode */
+    uint32_t mode_resolution[DISPLAY_MODE_COUNT]; /* the mode table, shared with setdisplay */
+    uint32_t mode_width[DISPLAY_MODE_COUNT];
+    uint32_t mode_height[DISPLAY_MODE_COUNT];
+    uint32_t refresh_rates[DISPLAY_REFRESH_COUNT];
+    uint32_t refresh_rate;          /* current present cadence in Hz */
+    uint32_t configured_resolution; /* value stored in /etc/display */
+    uint32_t configured_refresh;
+    uint32_t config_source;         /* DISPLAY_SOURCE_* */
+    uint32_t supported_resolutions; /* bit i set: display mode table entry i usable */
+    uint32_t mode_generation;       /* changes every time the surface is re-created */
+    uint32_t ticks;                 /* timer ticks, 100 per second */
+    char driver[16];
+} syscall_display_info_t;
+
+/* SYS_DISPLAY_SET reads this structure. Zero means "keep the current value". */
+typedef struct {
+    uint32_t resolution;
+    uint32_t refresh_rate;
+    uint32_t persist;               /* non-zero: store the result in /etc/display */
+} syscall_display_request_t;
+
+#define DISPLAY_SOURCE_DEFAULT 0
+#define DISPLAY_SOURCE_FILE 1
+#define DISPLAY_SOURCE_RECOVERED 2
+#define DISPLAY_SOURCE_FALLBACK 3
+
+/* SYS_DISPLAY_SET return values (negative on failure). */
+#define DISPLAY_OK 0
+#define DISPLAY_EINVAL (-1)         /* malformed value, e.g. refresh 45 */
+#define DISPLAY_EUNSUPPORTED (-2)   /* resolution not in the mode table */
+#define DISPLAY_EUNAVAILABLE (-3)   /* valid mode, but this hardware cannot drive it */
+#define DISPLAY_EWRITE (-4)         /* mode applied, /etc/display not updated */
+
+/* SYS_SHELL_EXEC returns SHELL_JOB_FLAG | token when the line started a
+   background job; the output then comes through SYS_JOB_POLL. */
+#define SYSCALL_SHELL_JOB_FLAG 0x40000000u
+
+/* Job flags: the owner wants the exit status reported after the output. */
+#define SYSCALL_JOB_FLAG_REPORT_STATUS 1u
+
+#define SYSCALL_JOB_RUNNING 0
+#define SYSCALL_JOB_EXITED 1
+
+/* SYS_JOB_POLL: copies up to capacity bytes of job output into buffer and
+   reports the state of the job. */
+typedef struct {
+    uint32_t capacity;
+    char *buffer;
+    int32_t state;
+    int32_t exit_status;
+    uint32_t length;
+    uint32_t flags;
+} syscall_job_poll_t;
 
 #define IPC_OP_START 1
 #define IPC_OP_STOP 2

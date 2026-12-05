@@ -4,8 +4,8 @@
 
 The kernel keeps its identity mapping supervisor-only. Every user process gets
 its own page directory over `0x80000000`-`0x84000000`, a 4 KiB kernel stack and
-a table entry managed by a round-robin preemptive scheduler (10 timer ticks per
-slice). `process_spawn_user` loads an ELF asynchronously; `SYS_WAIT` blocks a
+a table entry managed by a round-robin scheduler that preempts ring-3 code from
+the timer (see "Background jobs" below). `process_spawn_user` loads an ELF asynchronously; `SYS_WAIT` blocks a
 parent until a child exits, zombies keep the exit status until reaped, and
 orphans are re-parented to PID 1. `SYS_IPC` provides a small generic mailbox
 (see `docs/INIT.md` for the versioned PIUX-IPC/1 protocol built on top).
@@ -23,16 +23,111 @@ captured shell-command output. Startup and the `pde` command load
 `/bin/desktop.elf` with `process_exec`.
 
 Build user programs with `make user-programs`. `make install-user-programs`
-installs the desktop ELF, `/sbin/init.elf` and `/usr/bin/initctl` on
-`build/ext2.img`; `make run` and `fast-all.sh` perform this automatically.
+installs the desktop ELF, `/sbin/init.elf`, `/usr/bin/initctl` and the
+coreutils on `build/ext2.img`; `make run` and `fast-all.sh` perform this
+automatically.
+
+## Background jobs, scheduling and blocking
+
+The timer (IRQ0, 100 Hz) preempts ring-3 code: every second tick it runs
+`process_idle_yield`, which picks the next ready process in round-robin order
+(the scan starts after the current slot). The kernel itself is never preempted,
+because its paths (spawn buffers, shell capture, ext2 block buffer) are not
+reentrant; the timer handler sends its EOI before any switch.
+
+The desktop therefore keeps running while a program executes. The shell does
+not wait for the programs it starts:
+
+- `SYS_SHELL_EXEC` runs a built-in synchronously, as before. A program found on
+  `PATH`, `run <path>` and `initctl <args>` become a **background job**: the
+  call returns at once with `SYSCALL_SHELL_JOB_FLAG | token`.
+- The job's stdout and stderr go to a kernel buffer of 4 KiB, not to the
+  console. The owner collects them with `SYS_JOB_POLL(token, &poll)`, which never
+  blocks: it copies available bytes, reports `running` or `exited` with the exit
+  status, and frees the job once it has exited and been drained.
+- A writer that finds the buffer full blocks until the owner drains it, so no
+  output is lost. Children inherit the job of their parent, so a grandchild's
+  output lands in the same place.
+- The Terminal polls its job once per desktop loop iteration through the
+  optional `tick` hook of `app_definition_t`, and only while a job runs. The
+  prompt comes back when the job exits; `run` also prints the exit status.
+- When the owner process exits, its jobs are discarded: later output from the
+  children is dropped instead of being drawn over the desktop.
+
+`SYS_WAIT` still blocks the caller until a child exits (init relies on it), and
+the built-ins `pde`/`desktop` still start the desktop with `process_exec`.
+
+## Environment variables and PATH
+
+Every process has an environment block (`PROCESS_ENV_SIZE`, 512 bytes): a list
+of `NAME=VALUE` strings. A child receives a copy of its parent's environment
+when it is spawned. The idle context, used by the kernel shell and by init's
+spawn, starts with `PATH=/usr/bin`.
+
+System calls:
+
+| Call | Purpose |
+|---|---|
+| `SYS_GETENV(name, buf, cap)` | copy the value into `buf`; returns its length or -1 |
+| `SYS_SETENV(name, value)` | set a variable (`value` NULL removes it) |
+
+`user/lib/api.h` wraps them as `user_getenv` and `user_setenv`.
+
+The kernel shell:
+
+- expands `$NAME` and `${NAME}` before parsing the line; unset variables expand
+  to nothing; single quotes keep text literal, double quotes do not change
+  expansion;
+- accepts `NAME=value` (one matching pair of quotes around the value is
+  removed) and `export NAME=value`, which set the variable in the environment of
+  the shell's process; `export` alone lists the variables;
+- searches commands in the directories of `PATH`, from left to right.
+
+Command resolution, in order:
+
+1. `mod` and `sudo` are handled as before.
+2. Assignments and `export`.
+3. Shell built-ins (`help`, `cd`, `clear`, `nano`, `net`, `pix`, ...) run first.
+4. A name that contains `/` runs as given, with no search.
+5. Otherwise each `PATH` directory is tried in order; an empty entry means the
+   current directory. The first regular file with that name runs; if it is not
+   an ELF file the shell reports `cannot execute <path>` and stops.
+6. Nothing found: `<name>: command not found (searched PATH: ...)`.
+
+Limits:
+
+- Every terminal shares the environment of the desktop process, and the working
+  directory is still kernel-global (`cd` changes it for everyone).
+- Variables are not saved: after a reboot `PATH` is `/usr/bin` again.
+- No `$?`, no `unset`, no per-command `NAME=value cmd` form.
+- External programs need the process scheduler. In the recovery shell (when
+  `/sbin/init.elf` is missing) they report that they are unavailable; built-ins,
+  `export` and expansion still work.
+- Job output is buffered in 4 KiB per job and at most 8 jobs run at once.
+
+## Coreutils
+
+The coreutils `ls`, `cat`, `echo`, `touch`, `mkdir` and `setdisplay` are ordinary user-space
+ELF programs. Their sources live in `user/coreutils/` and they are installed
+as `/usr/bin/<name>`. Each one is started as a separate process with its
+arguments as a single string (`SYS_GETARGS`):
+
+- `ls` asks the kernel for the formatted listing with `SYS_LISTDIR`, which
+  covers ext2 directories, `/proc`, `/dev` and ramfs (at most 4 KiB per listing).
+- `mkdir` uses `SYS_MKDIR`; `cat`, `echo` and `touch` only use the existing
+  `SYS_OPEN`/`SYS_READ`/`SYS_WRITE`/`SYS_CLOSE` calls.
+- `setdisplay` only parses its arguments and calls `SYS_DISPLAY_QUERY` and
+  `SYS_DISPLAY_SET`. The mode table, detection and `/etc/display` live in the
+  kernel (`kernel/video/display.c`), see `docs/DISPLAY.md`.
+
 `build/<arch>/user/isolation_test.elf` attempts to read kernel memory and should exit
 with status `142` (page fault) when installed and launched with
 `run /isolation_test`.
 
 ## Remaining Work
 
-The scheduler is round-robin only (no priorities, no timer preemption: context
-switches happen on blocking syscalls), there is no copy-on-write fork, and the
+The scheduler is round-robin only (no priorities, and the time slice is a fixed
+two timer ticks), there is no copy-on-write fork, and the
 ELF loader still stages whole files in a 256 KiB static buffer. ELF images are
 mapped and copied into a target address space through the new
 `memory_user_map_into`/`memory_user_protect_into`/`memory_user_copy_into`

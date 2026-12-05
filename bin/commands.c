@@ -14,15 +14,10 @@
 static const command_t commands[] = {
     { "help", cmd_help },
     { "about", cmd_about },
-    { "ls", cmd_ls },
     { "cd", cmd_cd },
-    { "cat", cmd_cat },
     { "clear", cmd_clean },
     { "fs", cmd_fs },
-    { "touch", cmd_touch },
-    { "mkdir", cmd_mkdir },
     { "nano", cmd_nano },
-    { "echo", cmd_echo },
     { "shutdown", cmd_shutdown },
     { "reboot", cmd_reboot },
     { "panic", cmd_panic },
@@ -69,5 +64,5 @@ PIUX_MODULE(
     .deps = (const char *const[]){ "vfs" },
     .dep_count = 1,
     .init = commands_module_init,
-    .description = "Native shell applications (ls, cat, nano, net, pix, ...)"
+    .description = "Native shell applications (help, cd, nano, net, pix, ...)"
 );

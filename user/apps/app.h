@@ -36,6 +36,10 @@ typedef struct app_definition {
     void (*render)(app_context_t *context);
     void (*handle_event)(app_context_t *context, const app_event_t *event);
     void (*shutdown)(app_context_t *context);
+    /* Optional: called every desktop loop iteration to advance background
+       work (for example collecting job output). Returns 1 when the window
+       content changed and must be redrawn; may be NULL. */
+    int (*tick)(app_context_t *context);
 } app_definition_t;
 
 #endif

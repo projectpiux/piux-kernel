@@ -1,10 +1,14 @@
-#include <stdint.h>
+#include "common.h"
+
+#define ECHO_MAX_TOKENS 16
+#define ECHO_TOKEN_SIZE 256
 
 static int is_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-int tokenize(const char *input, char tokens[][256], int max_tokens) {
+/* Splits the argument on blanks; quotes group words and \n is an escape. */
+static int tokenize(const char *input, char tokens[][ECHO_TOKEN_SIZE], int max_tokens) {
     int count = 0;
     const char *p = input;
 
@@ -46,15 +50,17 @@ int tokenize(const char *input, char tokens[][256], int max_tokens) {
     return count;
 }
 
-void cmd_echo(const char *args, void (*vga_puts)(const char*), void (*vga_putc)(char)) {
-    char tokens[16][256];
-    int n = tokenize(args, tokens, 16);
+void _start(void) {
+    char args[COREUTILS_ARGS_SIZE];
+    char tokens[ECHO_MAX_TOKENS][ECHO_TOKEN_SIZE];
+    int count;
 
-    for (int i = 0; i < n; i++) {
-        vga_puts(tokens[i]);
-        if (i + 1 < n) {
-            vga_putc(' ');
-        }
+    get_arguments(args);
+    count = tokenize(args, tokens, ECHO_MAX_TOKENS);
+    for (int i = 0; i < count; i++) {
+        put_text(tokens[i]);
+        if (i + 1 < count) put_text(" ");
     }
-    vga_putc('\n');
+    put_text("\n");
+    user_exit(0);
 }

@@ -10,6 +10,7 @@
 #define PROCESS_USER_STACK_SIZE USER_STACK_SIZE
 #define PROCESS_KERNEL_STACK_SIZE 8192
 #define PROCESS_ARGS_SIZE 128
+#define PROCESS_ENV_SIZE 512
 #define PROCESS_IPC_MAILBOX_SIZE 4
 
 typedef enum {
@@ -38,6 +39,11 @@ typedef struct process_struct {
     int exit_status;
     char name[PROCESS_NAME_SIZE];
     char args[PROCESS_ARGS_SIZE];
+    /* Environment block: "NAME=VALUE" strings, each NUL-terminated, followed
+       by an empty string. Copied from the parent at spawn time. */
+    char env[PROCESS_ENV_SIZE];
+    /* Background job whose stdout/stderr this process writes to (0 = console). */
+    uint32_t job_token;
     memory_address_space_t address_space;
     uint32_t entry_point;
     process_context_t kernel_context;
@@ -73,7 +79,20 @@ int process_ipc_recv(piux_ipc_msg_t *message);
 int process_ipc_try_recv(piux_ipc_msg_t *message);
 void process_get_args(char *destination, uint32_t capacity);
 
+/* Environment of the calling process (the kernel shell uses the process that
+   is running it, or the idle context when no process is current). */
+int process_env_get(const char *name, char *buffer, uint32_t capacity);
+int process_env_set(const char *name, const char *value);
+const char *process_env_entry(int index);
+int process_env_valid_name(const char *name);
+
 int process_exec(const char *path);
+
+/* Background jobs and blocking helpers used by the job buffer. */
+uint32_t process_job_token(void);
+void process_attach_job(int pid, uint32_t token);
+void process_block_current(void);
+void process_wake(int pid);
 void process_handle_user_exception(uint32_t vector) __attribute__((noreturn));
 
 #endif

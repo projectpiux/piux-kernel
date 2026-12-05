@@ -33,8 +33,15 @@ void timer_init(uint32_t frequency) {
 }
 
 uint32_t timer_ticks(void) { return ticks; }
-void timer_tick(void) {
+/*
+ * Called from the IRQ0 stub with from_user = 1 when the interrupted code runs
+ * in ring 3. The EOI is sent before any context switch: a switch from inside
+ * this handler would otherwise leave IRQ0 in service and stop the timer.
+ * Only ring-3 code is preempted, because kernel paths (spawn buffers, shell
+ * capture, ext2 block buffer) are not reentrant.
+ */
+void timer_tick(uint32_t from_user) {
     ticks++;
-
-    if (ticks % 2 == 0) process_idle_yield();
+    outb(0x20, 0x20);
+    if (from_user && ticks % 2 == 0) process_idle_yield();
 }
