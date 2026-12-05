@@ -38,7 +38,10 @@ enum {
     SYS_SETENV = 31,
     SYS_JOB_POLL = 32,
     SYS_DISPLAY_QUERY = 33,
-    SYS_DISPLAY_SET = 34
+    SYS_DISPLAY_SET = 34,
+    SYS_UNLINK = 35,
+    SYS_RMDIR = 36,
+    SYS_RENAME = 37
 };
 
 /* SYS_DISPLAY_QUERY fills this structure. Refresh rates are a software present

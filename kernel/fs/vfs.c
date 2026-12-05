@@ -528,6 +528,9 @@ int vfs_open(const char *path, int flags) {
     regular_file = ext2_is_mounted() ? ext2_find_inode_by_path(path) >= 0 :
                                       ramfs_find_file(path) >= 0;
     if (!device && !regular_file && is_directory(path)) return -1;
+    /* A missing file is only created when asked to; opening it for reading
+       must fail, otherwise callers cannot tell that the name is free. */
+    if (!regular_file && !device && !(flags & VFS_O_CREATE)) return -1;
     if (!regular_file && !device && (flags & VFS_O_CREATE)) {
         if (ext2_is_mounted() ? ext2_create_file_by_path(path) < 0 : ramfs_create_file(path) < 0) return -1;
         regular_file = 1;

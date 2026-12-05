@@ -371,6 +371,16 @@ static int create_system_tree(void) {
                 "X-Piux-Builtin=about\n"
                 "Icon=about\n"
                 "Terminal=false\n")) < 0) return -1;
+    if (report_step("/usr/share/applications/filemanager.desktop",
+            write_config("/usr/share/applications/filemanager.desktop",
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Version=1.0\n"
+                "Name=File Manager\n"
+                "Comment=Browse, create, rename and delete files and folders\n"
+                "X-Piux-Builtin=filemanager\n"
+                "Icon=filemanager\n"
+                "Terminal=false\n")) < 0) return -1;
     if (report_step("/etc/fstab",
             write_new_file("/etc/fstab", "/dev/hda / ext2 defaults 0 1\n")) < 0) return -1;
     return 0;

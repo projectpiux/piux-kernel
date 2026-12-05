@@ -777,6 +777,7 @@ int ext2_rename_by_path(const char *from, const char *to) {
     int source_dir_num;
     int target_dir_num;
     int file_num;
+    int is_directory;
 
     if (!fs_initialized || split_parent_path(from, from_parent, from_name) < 0 ||
         split_parent_path(to, to_parent, to_name) < 0) return -1;
@@ -786,12 +787,18 @@ int ext2_rename_by_path(const char *from, const char *to) {
     if (source_dir_num < 0 || target_dir_num < 0) return -1;
     file_num = ext2_find_inode_in_dir((uint32_t)source_dir_num, from_name);
     if (file_num < 0 || ext2_find_inode_in_dir((uint32_t)target_dir_num, to_name) >= 0) return -1;
-    if (ext2_read_inode((uint32_t)file_num, &file) < 0 || (file.mode & EXT2_S_IFMT) != EXT2_S_IFREG) return -1;
+    if (ext2_read_inode((uint32_t)file_num, &file) < 0) return -1;
+    is_directory = (file.mode & EXT2_S_IFMT) == EXT2_S_IFDIR;
+    if (!is_directory && (file.mode & EXT2_S_IFMT) != EXT2_S_IFREG) return -1;
+    /* A directory is only renamed inside its own parent: moving it elsewhere
+       would also need its ".." entry and the link counts updated. */
+    if (is_directory && source_dir_num != target_dir_num) return -1;
     if (ext2_read_inode((uint32_t)target_dir_num, &target_dir) < 0 ||
         (target_dir.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -1;
 
     /* Add the new name first: if that fails, nothing has changed. */
-    if (add_directory_entry(&target_dir, (uint32_t)file_num, to_name, EXT2_FT_REG_FILE) < 0 ||
+    if (add_directory_entry(&target_dir, (uint32_t)file_num, to_name,
+            is_directory ? EXT2_FT_DIR : EXT2_FT_REG_FILE) < 0 ||
         ext2_write_inode((uint32_t)target_dir_num, &target_dir) < 0) return -1;
 
     /* Re-read the source: it may be the same directory that just grew. */

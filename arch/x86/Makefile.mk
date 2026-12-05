@@ -63,7 +63,7 @@ MODULE_CORE_RELEASE := piux-1.0
 USER_DESKTOP_OBJS := $(patsubst user/desktop/%.c,$(ARCH_BUILD)/user/desktop/%.o,$(wildcard user/desktop/*.c))
 USER_APP_SOURCES := $(wildcard user/apps/*.c) $(wildcard user/apps/*/*.c)
 USER_APP_OBJS := $(patsubst user/apps/%.c,$(ARCH_BUILD)/user/apps/%.o,$(USER_APP_SOURCES))
-USER_API_OBJ := $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o
+USER_API_OBJ := $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/mime.o
 INIT_OBJ := $(ARCH_BUILD)/init/init.o $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 INITCTL_OBJ := $(ARCH_BUILD)/bin/initctl.o $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 # Coreutils are user-space ELFs installed in /usr/bin and found through PATH.
@@ -74,6 +74,12 @@ USER_PROGRAMS := $(ARCH_BUILD)/user/hello.elf $(ARCH_BUILD)/user/isolation_test.
                  $(ARCH_BUILD)/user/desktop.elf \
                  $(ARCH_BUILD)/init/init.elf $(ARCH_BUILD)/bin/initctl.elf \
                  $(COREUTILS_ELFS)
+
+
+# File manager icons: the PNG sources are installed as they are, and a 32x32
+# raw RGBA copy (the app has no PNG decoder) is generated next to them.
+FILEMANAGER_ICON_PNGS := $(wildcard user/images/filemanager/*.png)
+FILEMANAGER_ICON_RGBA := $(patsubst user/images/filemanager/%.png,$(BUILD_DIR)/icons/filemanager/%.rgba,$(FILEMANAGER_ICON_PNGS))
 
 LOGOS      := $(wildcard kernel/logo/ascii/*/*)
 
@@ -240,7 +246,7 @@ $(ARCH_BUILD)/user/coreutils/%.elf: $(ARCH_BUILD)/user/coreutils/%.o $(COREUTILS
 
 user-programs: $(USER_PROGRAMS)
 
-install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES)
+install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES) $(FILEMANAGER_ICON_RGBA)
 	@for dir in /bin /usr /usr/bin /lib /lib/modules /etc /home /root /tmp /var /var/log /var/tmp \
 	  /run /run/user /etc/xdg /etc/xdg/piux /var/lib /var/lib/piux /opt /usr/share; do \
 	  debugfs -w -R "mkdir $$dir" $(DISK) >/dev/null 2>&1 || true; \
@@ -274,6 +280,14 @@ install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES)
 	  debugfs -w -R "rm /usr/share/applications/$$(basename $$desktop)" $(DISK) >/dev/null 2>&1 || true; \
 	  debugfs -w -R "write $$desktop /usr/share/applications/$$(basename $$desktop)" $(DISK) || exit 1; \
 	done
+	debugfs -w -R "rm /etc/xdg/mimeapps.list" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/apps/mimeapps.list /etc/xdg/mimeapps.list" $(DISK) || exit 1
+	debugfs -w -R "mkdir /usr/share/icons" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "mkdir /usr/share/icons/filemanager" $(DISK) >/dev/null 2>&1 || true
+	for icon in $(FILEMANAGER_ICON_PNGS) $(FILEMANAGER_ICON_RGBA); do \
+	  debugfs -w -R "rm /usr/share/icons/filemanager/$$(basename $$icon)" $(DISK) >/dev/null 2>&1 || true; \
+	  debugfs -w -R "write $$icon /usr/share/icons/filemanager/$$(basename $$icon)" $(DISK) || exit 1; \
+	done
 	for module in $(MODULE_FILES); do \
 	  debugfs -w -R "mkdir /lib" $(DISK) >/dev/null 2>&1 || true; \
 	  debugfs -w -R "mkdir /lib/modules" $(DISK) >/dev/null 2>&1 || true; \
@@ -301,6 +315,10 @@ $(CURSOR_RAW): kernel/logo/cur/arrow.png
 $(CURSOR_OBJ): $(CURSOR_RAW)
 	$(OBJCOPY) -I binary -O $(ARCH_OBJCOPY_TGT) -B $(ARCH_OBJCOPY_BFD) \
 	  --rename-section .data=.rodata,alloc,load,readonly,data,contents $< $@
+
+$(BUILD_DIR)/icons/filemanager/%.rgba: user/images/filemanager/%.png
+	@mkdir -p $(dir $@)
+	convert $< -background none -alpha set -resize 32x32! -depth 8 RGBA:$@
 
 $(ARCH_BUILD)/logo-%.o: kernel/logo/ascii/%
 	@mkdir -p $(dir $@)

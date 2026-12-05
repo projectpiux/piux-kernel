@@ -105,6 +105,21 @@ Limits:
   `export` and expansion still work.
 - Job output is buffered in 4 KiB per job and at most 8 jobs run at once.
 
+## File manager
+
+`user/apps/filemanager/` is a built-in window (`X-Piux-Builtin=filemanager`).
+It browses the folder in `$HOME` (or `/`), shows folders and files as icons,
+and creates folders and files, renames, deletes (folders recursively, up to
+six levels deep) and opens files with `nano` in the Terminal. Every path it
+uses is absolute. `/proc` and `/dev` are read-only.
+
+The kernel calls it relies on are `SYS_UNLINK` (35), `SYS_RMDIR` (36) and
+`SYS_RENAME` (37), wrapped as `user_unlink`, `user_rmdir` and `user_rename`.
+Folders can be renamed only inside their own folder. The icons are generated
+from `user/images/filemanager/*.png` as 32x32 RGBA files and installed, both
+PNG and RGBA, in `/usr/share/icons/filemanager/`. Without them the app draws
+plain shapes instead.
+
 ## Coreutils
 
 The coreutils `ls`, `cat`, `echo`, `touch`, `mkdir` and `setdisplay` are ordinary user-space

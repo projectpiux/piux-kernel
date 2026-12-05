@@ -126,6 +126,18 @@ int user_mkdir(const char *path) {
     return syscall_invoke(SYS_MKDIR, (uint32_t)(uintptr_t)path, 0, 0);
 }
 
+int user_unlink(const char *path) {
+    return syscall_invoke(SYS_UNLINK, (uint32_t)(uintptr_t)path, 0, 0);
+}
+
+int user_rmdir(const char *path) {
+    return syscall_invoke(SYS_RMDIR, (uint32_t)(uintptr_t)path, 0, 0);
+}
+
+int user_rename(const char *from, const char *to) {
+    return syscall_invoke(SYS_RENAME, (uint32_t)(uintptr_t)from, (uint32_t)(uintptr_t)to, 0);
+}
+
 void video_clear(void) {
     flush_video_batch();
     syscall_invoke(SYS_VIDEO_CLEAR, 0, 0, 0);

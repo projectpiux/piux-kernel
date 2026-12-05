@@ -113,6 +113,23 @@ static int make_directory(const char *path) {
     return ext2_create_directory_by_path(path) < 0 ? -1 : 0;
 }
 
+/* Removal and rename only exist on ext2; the return convention matches
+   make_directory: -2 when no filesystem is mounted, -1 on failure. */
+static int remove_file(const char *path) {
+    if (!ext2_is_mounted()) return -2;
+    return ext2_delete_file_by_path(path) < 0 ? -1 : 0;
+}
+
+static int remove_directory(const char *path) {
+    if (!ext2_is_mounted()) return -2;
+    return ext2_delete_directory_by_path(path) < 0 ? -1 : 0;
+}
+
+static int rename_path(const char *from, const char *to) {
+    if (!ext2_is_mounted()) return -2;
+    return ext2_rename_by_path(from, to) < 0 ? -1 : 0;
+}
+
 static void copy_fixed_string(char *destination, uint32_t capacity, const char *source) {
     uint32_t index = 0;
     if (!capacity) return;
@@ -411,6 +428,25 @@ void syscall_dispatch(syscall_registers_t *registers) {
             const char *path = (const char *)(uintptr_t)registers->ebx;
             if (from_user && !user_string_valid(path)) break;
             result = make_directory(path);
+            break;
+        }
+        case SYS_UNLINK: {
+            const char *path = (const char *)(uintptr_t)registers->ebx;
+            if (from_user && !user_string_valid(path)) break;
+            result = remove_file(path);
+            break;
+        }
+        case SYS_RMDIR: {
+            const char *path = (const char *)(uintptr_t)registers->ebx;
+            if (from_user && !user_string_valid(path)) break;
+            result = remove_directory(path);
+            break;
+        }
+        case SYS_RENAME: {
+            const char *from = (const char *)(uintptr_t)registers->ebx;
+            const char *to = (const char *)(uintptr_t)registers->ecx;
+            if (from_user && (!user_string_valid(from) || !user_string_valid(to))) break;
+            result = rename_path(from, to);
             break;
         }
         case SYS_SYSTEM_INFO: {

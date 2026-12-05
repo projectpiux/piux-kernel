@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=File Manager
+Comment=Browse, create, rename and delete files and folders
+X-Piux-Builtin=filemanager
+Icon=filemanager
+Terminal=false
