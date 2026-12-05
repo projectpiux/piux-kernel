@@ -55,7 +55,7 @@ typedef struct {
     uint32_t mode_height[DISPLAY_MODE_COUNT];
     uint32_t refresh_rates[DISPLAY_REFRESH_COUNT];
     uint32_t refresh_rate;          /* current present cadence in Hz */
-    uint32_t configured_resolution; /* value stored in /etc/display */
+    uint32_t configured_resolution; /* value stored in /etc/xdg/piux/display */
     uint32_t configured_refresh;
     uint32_t config_source;         /* DISPLAY_SOURCE_* */
     uint32_t supported_resolutions; /* bit i set: display mode table entry i usable */
@@ -68,7 +68,7 @@ typedef struct {
 typedef struct {
     uint32_t resolution;
     uint32_t refresh_rate;
-    uint32_t persist;               /* non-zero: store the result in /etc/display */
+    uint32_t persist;               /* non-zero: store the result in /etc/xdg/piux/display */
 } syscall_display_request_t;
 
 #define DISPLAY_SOURCE_DEFAULT 0
@@ -81,7 +81,7 @@ typedef struct {
 #define DISPLAY_EINVAL (-1)         /* malformed value, e.g. refresh 45 */
 #define DISPLAY_EUNSUPPORTED (-2)   /* resolution not in the mode table */
 #define DISPLAY_EUNAVAILABLE (-3)   /* valid mode, but this hardware cannot drive it */
-#define DISPLAY_EWRITE (-4)         /* mode applied, /etc/display not updated */
+#define DISPLAY_EWRITE (-4)         /* mode applied, /etc/xdg/piux/display not updated */
 
 /* SYS_SHELL_EXEC returns SHELL_JOB_FLAG | token when the line started a
    background job; the output then comes through SYS_JOB_POLL. */

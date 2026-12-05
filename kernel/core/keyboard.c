@@ -1,6 +1,8 @@
 #include <stdint.h>
 #include "io.h"
 #include "keyboard.h"
+#include "paths.h"
+#include "xdg.h"
 #include "../fs/ext2.h"
 
 static const char scancode_ascii_us[] = {
@@ -81,18 +83,30 @@ static int keyboard_parse_layout_value(const char *text) {
     return -1;
 }
 
-void keyboard_load_layout_from_config(void) {
+static void keyboard_load_layout_file(const char *path) {
     char buffer[32];
     int length;
     if (!ext2_is_mounted()) return;
-    if (ext2_find_inode_by_path("/.config/keyboard.conf") < 0) return;
-    length = ext2_read_file_by_path("/.config/keyboard.conf", buffer, sizeof(buffer) - 1);
+    if (ext2_find_inode_by_path(path) < 0) return;
+    length = ext2_read_file_by_path(path, buffer, sizeof(buffer) - 1);
     if (length <= 0) return;
     buffer[length] = '\0';
     {
         int parsed = keyboard_parse_layout_value(buffer);
         if (parsed >= 0) keyboard_set_layout((keyboard_layout_t)parsed);
     }
+}
+
+/* System-wide layout (XDG_CONFIG_DIRS): applied at boot, before login. */
+void keyboard_load_layout_from_config(void) {
+    keyboard_load_layout_file(PIUX_PATH_KEYBOARD_CONF);
+}
+
+/* Per-user override ($XDG_CONFIG_HOME/piux/keyboard.conf): applied after login. */
+void keyboard_load_user_layout(void) {
+    char path[160];
+    if (xdg_resolve("XDG_CONFIG_HOME", "/.config", PIUX_USER_KEYBOARD_CONF, path, sizeof(path)) < 0) return;
+    keyboard_load_layout_file(path);
 }
 
 static int keyboard_decode_scancode(uint8_t scancode);

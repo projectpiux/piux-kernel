@@ -21,6 +21,9 @@
 #include "../../bin/commands.h"
 #include "../../tui/installer/installer.h"
 #include "vga_log.h"
+#include "paths.h"
+#include "package_names.h"
+#include "xdg.h"
 
 #define VGA_MEMORY 0xB8000
 #define VGA_WIDTH (video_framebuffer_ready ? video_columns : 80)
@@ -324,14 +327,16 @@ static void update_boot_menu(int selected) {
 }
 
 static int mark_first_boot_complete(void) {
-    if (ext2_create_file(".piux-first-boot") < 0) return -1;
-    return ext2_write_file_by_name(".piux-first-boot", "1", 1);
+    if (xdg_mkdir_parent(PIUX_PATH_FIRST_BOOT) < 0) return -1;
+    if (ext2_find_inode_by_path(PIUX_PATH_FIRST_BOOT) < 0 &&
+        ext2_create_file_by_path(PIUX_PATH_FIRST_BOOT) < 0) return -1;
+    return ext2_write_file_by_path(PIUX_PATH_FIRST_BOOT, "1", 1) < 0 ? -1 : 0;
 }
 
 static int first_boot_menu(void) {
     int selected = 0;
 
-    if (!ext2_is_mounted() || ext2_find_inode(".piux-first-boot") >= 0) return 0;
+    if (!ext2_is_mounted() || ext2_find_inode_by_path(PIUX_PATH_FIRST_BOOT) >= 0) return 0;
 
     draw_boot_menu(selected);
     while (1) {
@@ -854,7 +859,162 @@ static int startup_word_is(const char *line, const char *word) {
 
 #define LEGACY_INIT_PATH "/sbin/init"
 #define NEW_INIT_PATH "/sbin/init.elf"
-#define INIT_CONF_PATH "/etc/piux/init.conf"
+#define INIT_CONF_PATH PIUX_PATH_INIT_CONF
+
+/* Locations used before the XDG layout (see docs/XDG.md). Each file is moved
+   to its new place the first time a disk booted by this kernel is seen. */
+struct legacy_path {
+    const char *from;
+    const char *to;
+};
+
+static const struct legacy_path legacy_paths[] = {
+    { "/.config/keyboard.conf", PIUX_PATH_KEYBOARD_CONF },
+    { "/.config/system.conf",   PIUX_PATH_SYSTEM_CONF },
+    { "/.config/disk.conf",     PIUX_PATH_DISK_CONF },
+    { "/.config/sudoers",       PIUX_PATH_SUDOERS },
+    { "/.config/passwd",        PIUX_PATH_PASSWD },
+    { "/.config/users",         PIUX_PATH_USERS },
+    { "/.config/sudo-user",     PIUX_PATH_SUDO_USER },
+    { "/.config/installed",     PIUX_PATH_INSTALLED },
+    { "/.piux-first-boot",      PIUX_PATH_FIRST_BOOT },
+    { "/etc/piux/init.conf",    PIUX_PATH_INIT_CONF },
+    { "/etc/display",           PIUX_PATH_DISPLAY },
+    { "/etc/display.new",       PIUX_PATH_DISPLAY_NEW },
+};
+
+/* Copies one legacy file to its new path and removes the old one. A file is
+   only removed after the copy has been written, so a failure keeps the data. */
+static int migrate_one_path(const struct legacy_path *entry) {
+    static char data[1024];
+    int length;
+    if (ext2_find_inode_by_path(entry->from) < 0) return 0;
+    if (ext2_find_inode_by_path(entry->to) >= 0) return 0;
+    length = ext2_read_file_by_path(entry->from, data, sizeof(data));
+    if (length < 0 || length >= (int)sizeof(data)) return -1;
+    if (xdg_mkdir_parent(entry->to) < 0) return -1;
+    if (ext2_create_file_by_path(entry->to) < 0) return -1;
+    if (ext2_write_file_by_path(entry->to, data, (uint32_t)length) != length) return -1;
+    if (ext2_delete_file_by_path(entry->from) < 0) return -1;
+    vga_log_warn("migrated %s to %s", entry->from, entry->to);
+    return 0;
+}
+
+/* The former package store: /pkgs/<pkg>/{<pkg>,info} becomes
+   /opt/<pkg>/bin/<pkg> and /opt/<pkg>/info (FHS 3.0). */
+#define LEGACY_PACKAGE_DIR "/pkgs"
+#define PACKAGE_LISTING_SIZE 1024
+
+static char package_listing[PACKAGE_LISTING_SIZE];
+static uint32_t package_listing_length;
+static int package_listing_overflow;
+
+/* Output callback for ext2_print_dir_by_path. It only copies text: the driver
+   reuses its block buffer while listing, so no ext2 call may happen here. */
+static void package_listing_puts(const char *text) {
+    while (*text) {
+        if (package_listing_length + 1 >= PACKAGE_LISTING_SIZE) {
+            package_listing_overflow = 1;
+            return;
+        }
+        package_listing[package_listing_length++] = *text++;
+    }
+    package_listing[package_listing_length] = '\0';
+}
+
+/* Concatenates up to four parts; returns -1 when they do not fit. */
+static int path_join(char *out, uint32_t capacity, const char *a, const char *b, const char *c, const char *d) {
+    const char *parts[4] = { a, b, c, d };
+    uint32_t length = 0;
+    for (int part = 0; part < 4; part++) {
+        for (uint32_t index = 0; parts[part][index]; index++) {
+            if (length + 1 >= capacity) return -1;
+            out[length++] = parts[part][index];
+        }
+    }
+    if (length >= capacity) return -1;
+    out[length] = '\0';
+    return 0;
+}
+
+static void migrate_one_package(const char *name) {
+    char from_dir[160], from_bin[200], from_info[200];
+    char to_bin_dir[160], to_bin[200], to_info[200];
+
+    if (path_join(from_dir, sizeof(from_dir), LEGACY_PACKAGE_DIR "/", name, "", "") < 0 ||
+        path_join(from_bin, sizeof(from_bin), from_dir, "/", name, "") < 0 ||
+        path_join(from_info, sizeof(from_info), from_dir, "/info", "", "") < 0 ||
+        path_join(to_bin_dir, sizeof(to_bin_dir), PIUX_PACKAGE_DIR "/", name, "/bin", "") < 0 ||
+        path_join(to_bin, sizeof(to_bin), to_bin_dir, "/", name, "") < 0 ||
+        path_join(to_info, sizeof(to_info), PIUX_PACKAGE_DIR "/", name, "/info", "") < 0) {
+        vga_log_fail("cannot migrate package %s: path too long", name);
+        return;
+    }
+
+    if (ext2_find_inode_by_path(from_bin) >= 0) {
+        if (xdg_mkdir_p(to_bin_dir) < 0 || ext2_rename_by_path(from_bin, to_bin) < 0)
+            vga_log_fail("cannot move %s to %s", from_bin, to_bin);
+        else
+            vga_log_warn("migrated %s to %s", from_bin, to_bin);
+    }
+    if (ext2_find_inode_by_path(from_info) >= 0) {
+        if (xdg_mkdir_p(PIUX_PACKAGE_DIR) < 0 || ext2_rename_by_path(from_info, to_info) < 0)
+            vga_log_fail("cannot move %s to %s", from_info, to_info);
+        else
+            vga_log_warn("migrated %s to %s", from_info, to_info);
+    }
+    /* Removed only when every file has moved: a leftover keeps the directory. */
+    if (ext2_find_inode_by_path(from_dir) >= 0 && ext2_delete_directory_by_path(from_dir) < 0)
+        vga_log_warn("%s kept: it still holds files", from_dir);
+}
+
+static void migrate_packages(void) {
+    const char *cursor;
+    if (ext2_find_inode_by_path(LEGACY_PACKAGE_DIR) < 0) return;
+
+    /* Read the whole listing first, then migrate: see package_listing_puts. */
+    package_listing_length = 0;
+    package_listing_overflow = 0;
+    package_listing[0] = '\0';
+    ext2_print_dir_by_path(LEGACY_PACKAGE_DIR, package_listing_puts);
+    if (package_listing_overflow) {
+        vga_log_fail("cannot migrate %s: too many entries", LEGACY_PACKAGE_DIR);
+        return;
+    }
+
+    cursor = package_listing;
+    while (*cursor) {
+        const char *line_end = cursor;
+        const char *name = cursor + 7;
+        char copy[PIUX_PACKAGE_NAME_MAX + 1];
+        uint32_t length = 0;
+        while (*line_end && *line_end != '\n') line_end++;
+        if (line_end - cursor > 7 && cursor[0] == '[' && cursor[1] == 'D') {
+            /* "[DIR]  name": skip "." and ".." and anything that is not a valid name. */
+            while (name < line_end && length < sizeof(copy) - 1) copy[length++] = *name++;
+            copy[length] = '\0';
+            if (name == line_end && !(copy[0] == '.' && (copy[1] == '\0' || (copy[1] == '.' && copy[2] == '\0')))) {
+                if (piux_package_name_valid(copy)) migrate_one_package(copy);
+                else vga_log_fail("skipped invalid package directory %s", copy);
+            }
+        }
+        cursor = *line_end ? line_end + 1 : line_end;
+    }
+
+    if (ext2_delete_directory_by_path(LEGACY_PACKAGE_DIR) < 0)
+        vga_log_warn("%s kept: it still holds entries", LEGACY_PACKAGE_DIR);
+    else
+        vga_log_warn("removed %s", LEGACY_PACKAGE_DIR);
+}
+
+/* Must run right after the root filesystem is mounted: the login check, the
+   display and the keyboard layout all read the new paths. */
+static void migrate_legacy_paths(void) {
+    for (unsigned int index = 0; index < sizeof(legacy_paths) / sizeof(legacy_paths[0]); index++) {
+        if (migrate_one_path(&legacy_paths[index]) < 0) vga_log_fail("cannot migrate %s", legacy_paths[index].from);
+    }
+    migrate_packages();
+}
 
 static int file_has_elf_magic(const char *path) {
     uint8_t header[4];
@@ -871,8 +1031,7 @@ static int migrate_legacy_config(void) {
     length = ext2_is_mounted() ? ext2_read_file_by_path(LEGACY_INIT_PATH, legacy, sizeof(legacy) - 1) : -1;
     if (length <= 0) return -1;
     legacy[length] = '\0';
-    if (ext2_create_directory_by_path("/etc") < 0) return -1;
-    if (ext2_create_directory_by_path("/etc/piux") < 0) return -1;
+    if (xdg_mkdir_parent(INIT_CONF_PATH) < 0) return -1;
     if (ext2_create_file_by_path(INIT_CONF_PATH) < 0) return -1;
     if (ext2_write_file_by_path(INIT_CONF_PATH, legacy, (uint32_t)length) < 0) return -1;
     vga_log_warn("migrated %s to %s", LEGACY_INIT_PATH, INIT_CONF_PATH);
@@ -935,6 +1094,7 @@ void kernel_main(uint32_t magic, uint32_t addr) {
     ramfs_init();
     ext2_mount();
     vga_log_info("ext2 mounted=%d", ext2_is_mounted());
+    if (ext2_is_mounted()) migrate_legacy_paths();
     display_boot();
     keyboard_load_layout_from_config();
     module_init();
@@ -950,9 +1110,11 @@ void kernel_main(uint32_t magic, uint32_t addr) {
         vga_puts("Type 'help' for essential commands explaination use.\n\n");
     }
 
-    if (ext2_find_inode_by_path("/.config/passwd") >= 0) {
+    if (ext2_find_inode_by_path(PIUX_PATH_PASSWD) >= 0) {
         auth_login(vga_clear, vga_puts, vga_putc);
     }
+    xdg_session_begin();
+    keyboard_load_user_layout();
 
     if (!run_init()) {
         recovery_shell();

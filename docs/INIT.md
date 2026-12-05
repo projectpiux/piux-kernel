@@ -1,7 +1,7 @@
 # Piux Init Contract
 
 Since the init model rewrite, `/sbin/init` is a real ELF executable started by
-the kernel as PID 1. The configuration moved to `/etc/piux/init.conf`. The
+the kernel as PID 1. The configuration lives in `/etc/xdg/piux/init.conf` (see [XDG.md](XDG.md)). The
 kernel is implementation-agnostic: it only spawns `/sbin/init.elf`, reaps
 orphan processes and starts the recovery shell if PID 1 dies. Any executable
 that implements the contract below can replace it.
@@ -12,13 +12,13 @@ that implements the contract below can replace it.
    and login are done. If the file is missing or not an ELF, the kernel starts
    the recovery shell instead and logs `[ FAILED ] ... starting recovery shell`
    on the VGA console.
-2. PID 1 owns service management, reads `/etc/piux/init.conf` and stays alive
+2. PID 1 owns service management, reads `/etc/xdg/piux/init.conf` and stays alive
    for the whole session.
 3. If init exits or crashes, the kernel reports it and falls back to the
    recovery shell. Orphaned processes are re-parented to PID 1 and reaped by it
    through `SYS_WAIT`.
 
-## Configuration: `/etc/piux/init.conf`
+## Configuration: `/etc/xdg/piux/init.conf`
 
 The `[STARTUP]` section keeps the legacy format: one component name per line,
 `#` comments. The kernel never parses this file — init does.
@@ -93,7 +93,7 @@ initctl start <service>    # start a service
 initctl stop <service>     # stop a service
 initctl restart <service>  # restart a service
 initctl reload <service>   # reload a service
-initctl reload             # reload /etc/piux/init.conf
+initctl reload             # reload /etc/xdg/piux/init.conf
 initctl status <service>   # query one service
 ```
 
@@ -107,6 +107,6 @@ Any ELF that:
 
 1. runs as PID 1 without special kernel privileges,
 2. implements the PIUX-IPC/1 protocol on its mailbox,
-3. accepts `/etc/piux/init.conf` with the `[STARTUP]` meaning,
+3. accepts `/etc/xdg/piux/init.conf` with the `[STARTUP]` meaning,
 
 can be installed as `/sbin/init.elf` and used with the stock `initctl`.

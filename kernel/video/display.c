@@ -2,11 +2,11 @@
  * Display mode management.
  *
  * The kernel owns everything about the display configuration: the mode table,
- * detection, the /etc/display file format, crash-safe persistence and the
+ * detection, the /etc/xdg/piux/display file format, crash-safe persistence and the
  * boot-time apply. user/coreutils/setdisplay only parses its arguments and
  * calls SYS_DISPLAY_QUERY / SYS_DISPLAY_SET.
  *
- * /etc/display is a fixed-size record so that every rewrite keeps the same
+ * /etc/xdg/piux/display is a fixed-size record so that every rewrite keeps the same
  * length (ext2_write_file refuses to shrink a file):
  *
  *     # Piux display configuration (managed by setdisplay)
@@ -14,8 +14,8 @@
  *     refresh_rate=60
  *     checksum=<8 hex digits over the two lines above>
  *
- * Every save first writes the complete record to /etc/display.new, reads it
- * back and compares it, and only then rewrites /etc/display the same way.
+ * Every save first writes the complete record to /etc/xdg/piux/display.new, reads it
+ * back and compares it, and only then rewrites /etc/xdg/piux/display the same way.
  * Interrupting a save therefore leaves at least one valid copy on disk, and
  * boot recovers from it.
  */
@@ -25,9 +25,11 @@
 #include "video.h"
 #include "../core/vga_log.h"
 #include "../core/timer.h"
+#include "../core/paths.h"
+#include "../core/xdg.h"
 #include "../fs/ext2.h"
 
-#define DISPLAY_CONFIG_NEW_PATH "/etc/display.new"
+#define DISPLAY_CONFIG_NEW_PATH PIUX_PATH_DISPLAY_NEW
 #define DISPLAY_RECORD_SIZE 128u
 #define DISPLAY_BPP 32u
 
@@ -253,6 +255,7 @@ static int config_store(const struct display_config *config) {
     char record[DISPLAY_RECORD_SIZE];
     if (!ext2_is_mounted()) return 0;
     config_render(record, config);
+    if (xdg_mkdir_p(PIUX_SYSTEM_CONFIG_DIR) < 0) return 0;
     if (!write_verified(DISPLAY_CONFIG_NEW_PATH, record)) return 0;
     if (!write_verified(DISPLAY_CONFIG_PATH, record)) return 0;
     return 1;
@@ -309,14 +312,14 @@ void display_boot(void) {
         source = DISPLAY_SOURCE_FILE;
     } else if (config_load(DISPLAY_CONFIG_NEW_PATH, &config)) {
         source = DISPLAY_SOURCE_RECOVERED;
-        if (config_store(&config)) vga_log_warn("display: /etc/display repaired from .new");
+        if (config_store(&config)) vga_log_warn("display: config repaired from .new");
     } else {
         source = DISPLAY_SOURCE_DEFAULT;
         if (!detect_preferred(&config)) {
             vga_log_warn("display: no configurable mode on this backend, keeping boot framebuffer");
             return;
         }
-        if (config_store(&config)) vga_log_info("display: wrote default /etc/display");
+        if (config_store(&config)) vga_log_info("display: wrote default config");
     }
 
     applied = apply_resolution(config.resolution) == DISPLAY_OK;

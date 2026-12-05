@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=About Piux
+Comment=What Piux is, its GPLv3 license and project links
+X-Piux-Builtin=about
+Icon=about
+Terminal=false

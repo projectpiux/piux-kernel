@@ -241,7 +241,8 @@ $(ARCH_BUILD)/user/coreutils/%.elf: $(ARCH_BUILD)/user/coreutils/%.o $(COREUTILS
 user-programs: $(USER_PROGRAMS)
 
 install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES)
-	@for dir in /bin /usr /usr/bin /lib /lib/modules /etc /home /root /tmp /var /var/log /var/tmp; do \
+	@for dir in /bin /usr /usr/bin /lib /lib/modules /etc /home /root /tmp /var /var/log /var/tmp \
+	  /run /run/user /etc/xdg /etc/xdg/piux /var/lib /var/lib/piux /opt /usr/share; do \
 	  debugfs -w -R "mkdir $$dir" $(DISK) >/dev/null 2>&1 || true; \
 	done
 	debugfs -w -R "rm /desktop.elf" $(DISK) >/dev/null 2>&1 || true
@@ -261,10 +262,18 @@ install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES)
 	  debugfs -w -R "write $(ARCH_BUILD)/user/coreutils/$$tool.elf /usr/bin/$$tool" $(DISK) || exit 1; \
 	done
 	debugfs -w -R "mkdir /etc" $(DISK) >/dev/null 2>&1 || true
-	debugfs -w -R "mkdir /etc/piux" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "mkdir /etc/xdg" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "mkdir /etc/xdg/piux" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "rm /etc/piux/init.conf" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "rm /etc/xdg/piux/init.conf" $(DISK) >/dev/null 2>&1 || true
 	echo -e "# Piux init configuration\n\n[STARTUP]\npde\n\n[SERVICE:net]\ntype = oneshot\n\n" > $(ARCH_BUILD)/init.conf.tmp
-	debugfs -w -R "write $(ARCH_BUILD)/init.conf.tmp /etc/piux/init.conf" $(DISK)
+	debugfs -w -R "write $(ARCH_BUILD)/init.conf.tmp /etc/xdg/piux/init.conf" $(DISK)
+	debugfs -w -R "mkdir /usr/share" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "mkdir /usr/share/applications" $(DISK) >/dev/null 2>&1 || true
+	for desktop in $(wildcard share/applications/*.desktop); do \
+	  debugfs -w -R "rm /usr/share/applications/$$(basename $$desktop)" $(DISK) >/dev/null 2>&1 || true; \
+	  debugfs -w -R "write $$desktop /usr/share/applications/$$(basename $$desktop)" $(DISK) || exit 1; \
+	done
 	for module in $(MODULE_FILES); do \
 	  debugfs -w -R "mkdir /lib" $(DISK) >/dev/null 2>&1 || true; \
 	  debugfs -w -R "mkdir /lib/modules" $(DISK) >/dev/null 2>&1 || true; \

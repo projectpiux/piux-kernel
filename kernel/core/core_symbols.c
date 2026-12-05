@@ -25,6 +25,7 @@ extern ext2_filesystem_t fs;
 #include "../drivers/rtl8139.h"
 #include "../fs/vfs_core.h"
 #include "vfs_module.h"
+#include "xdg.h"
 
 extern char _os_infos_start[];
 extern char _os_infos_end[];
@@ -46,6 +47,7 @@ static const char *const core_symbol_names[] = {
     "ext2_create_file", "ext2_create_file_by_path", "ext2_create_directory",
     "ext2_create_directory_by_path", "ext2_write_file", "ext2_write_file_by_name",
     "ext2_write_file_by_path", "ext2_delete_file_by_path",
+    "ext2_delete_directory_by_path", "ext2_rename_by_path",
 
     "ramfs_init", "ramfs_create_file", "ramfs_write_file", "ramfs_read_file",
     "ramfs_find_file", "ramfs_list_files",
@@ -58,6 +60,8 @@ static const char *const core_symbol_names[] = {
 
     "auth_create_user", "auth_login", "auth_current_username",
     "auth_current_uid", "auth_current_user_is_sudoer",
+
+    "xdg_resolve", "xdg_mkdir_p", "xdg_mkdir_parent",
 
     "video_clear", "video_scroll", "video_put_cell", "video_put_pixel",
     "video_capture_region", "video_restore_region", "video_begin_frame",
@@ -125,6 +129,7 @@ static const void *const core_symbol_addresses[] = {
     PIUX_EXPORT(ext2_create_directory_by_path), PIUX_EXPORT(ext2_write_file),
     PIUX_EXPORT(ext2_write_file_by_name), PIUX_EXPORT(ext2_write_file_by_path),
     PIUX_EXPORT(ext2_delete_file_by_path),
+    PIUX_EXPORT(ext2_delete_directory_by_path), PIUX_EXPORT(ext2_rename_by_path),
     PIUX_EXPORT(ramfs_init), PIUX_EXPORT(ramfs_create_file),
     PIUX_EXPORT(ramfs_write_file), PIUX_EXPORT(ramfs_read_file),
     PIUX_EXPORT(ramfs_find_file), PIUX_EXPORT(ramfs_list_files),
@@ -136,6 +141,8 @@ static const void *const core_symbol_addresses[] = {
     PIUX_EXPORT(auth_create_user), PIUX_EXPORT(auth_login),
     PIUX_EXPORT(auth_current_username), PIUX_EXPORT(auth_current_uid),
     PIUX_EXPORT(auth_current_user_is_sudoer),
+    PIUX_EXPORT(xdg_resolve), PIUX_EXPORT(xdg_mkdir_p),
+    PIUX_EXPORT(xdg_mkdir_parent),
     PIUX_EXPORT(video_clear), PIUX_EXPORT(video_scroll), PIUX_EXPORT(video_put_cell),
     PIUX_EXPORT(video_put_pixel), PIUX_EXPORT(video_capture_region),
     PIUX_EXPORT(video_restore_region), PIUX_EXPORT(video_begin_frame),

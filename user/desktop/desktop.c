@@ -2,7 +2,9 @@
 #include "desktop.h"
 #include "../../kernel/core/syscall.h"
 #include "app_registry.h"
+#include "desktop_entries.h"
 #include "launcher.h"
+#include "../apps/terminal/terminal.h"
 #include "taskbar.h"
 #include "keyboard.h"
 #include "mouse.h"
@@ -32,6 +34,9 @@ static desktop_window_t windows[DESKTOP_MAX_WINDOWS];
 static int window_count;
 static int active_window;
 static int desktop_active;
+/* Window that last received pointer movement: it hears about the pointer
+   leaving it, so hover feedback can clear. -1 when none. */
+static int hover_window = -1;
 
 static int z_order[DESKTOP_MAX_WINDOWS];
 static int z_count;
@@ -370,8 +375,23 @@ static int top_window_at(int x, int y) {
     return -1;
 }
 
+/* Starts a start menu entry: a built-in window, a command typed into a
+   terminal (Terminal=true), or a detached program (Terminal=false). */
+static void launch_menu_entry(const desktop_entry_t *entry) {
+    if (!entry) return;
+    if (entry->builtin) {
+        launch_application(entry->builtin);
+        return;
+    }
+    if (entry->terminal) {
+        if (launch_application(app_registry_find("terminal")) == 0) terminal_run_command(entry->exec);
+        return;
+    }
+    desktop_entry_spawn(entry->exec);
+}
+
 static void select_launcher_item(int item) {
-    if (item >= 0) launch_application(app_registry_get(item));
+    if (item >= 0) launch_menu_entry(desktop_entries_get(item));
     launcher_set_open(0);
 }
 
@@ -551,6 +571,23 @@ static int handle_mouse_event(const mouse_event_t *event) {
         drag_window = -1;
         resize_window = -1;
     }
+    /* Pointer movement without a button goes to the window under the pointer
+       (or to the one it just left), so applications can show hover feedback.
+       Their tick() asks for a redraw when that feedback changes. */
+    if (!left_down && (event->dx || event->dy) && !launcher_is_open() &&
+        drag_window < 0 && resize_window < 0) {
+        int target = top_window_at(cursor_pixel_x, cursor_pixel_y);
+        if (target < 0) target = hover_window;
+        if (target >= 0 && windows[target].open) {
+            mouse_event_t hover = *event;
+            hover.dx = 0;
+            hover.dy = 0;
+            hover.wheel = 0;
+            hover.buttons = 0;
+            send_mouse_to_window(&windows[target], &hover);
+            hover_window = target;
+        }
+    }
     if (event->wheel && !launcher_is_open()) {  
         int target = top_window_at(cursor_pixel_x, cursor_pixel_y);
         if (target < 0) target = active_window;
@@ -700,6 +737,7 @@ static void handle_key(int key) {
 }
 
 int desktop_run(void) {
+    desktop_entries_load();
     if (desktop_active) return -1;
     if (video_pixel_width < DESKTOP_MIN_WIDTH || video_pixel_height < DESKTOP_MIN_HEIGHT) return -1;
     for (int index = 0; index < DESKTOP_MAX_WINDOWS; index++) {

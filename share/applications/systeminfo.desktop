@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=System Info
+Comment=Kernel, memory, display and network information
+X-Piux-Builtin=systeminfo
+Icon=systeminfo
+Terminal=false

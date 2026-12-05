@@ -3,8 +3,7 @@
 
 #include "../apps/app.h"
 
-int app_registry_count(void);
-const app_definition_t *app_registry_get(int index);
+/* Built-in windows, looked up by the identifier used in X-Piux-Builtin=. */
 const app_definition_t *app_registry_find(const char *identifier);
 
 #endif

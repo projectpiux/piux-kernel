@@ -50,6 +50,7 @@ build_piux() {
 
 create_disk() {
     echo "[*] Creating disk image..."
+    rm -f "$DISK"
     make ARCH="$ARCH" install-user-programs
 }
 
@@ -83,6 +84,7 @@ while true; do
     case "$choice" in
         1)
             build_piux
+            create_disk
             ;;
         2)
             if [ ! -f "$DISK" ] || [ ! -f "$ISO" ]; then

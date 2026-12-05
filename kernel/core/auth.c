@@ -2,12 +2,14 @@
 #include "auth.h"
 #include "../fs/ext2.h"
 #include "keyboard.h"
+#include "paths.h"
+#include "xdg.h"
 
 #ifdef AUTH_CENTER_WITH_VIDEO
 #include "../video/video.h"
 #endif
 
-#define AUTH_PASSWD_PATH      "/.config/passwd"
+#define AUTH_PASSWD_PATH      PIUX_PATH_PASSWD
 #define AUTH_RECORD_SIZE      256
 #define AUTH_PASSWORD_SIZE    64
 #define AUTH_PASSWORD_BUFFER  (AUTH_PASSWORD_SIZE + 1)
@@ -248,6 +250,7 @@ static int store_record(const char *username, const char *record_text) {
 
     inode = ext2_find_inode_by_path(AUTH_PASSWD_PATH);
     if (inode < 0) {
+        if (xdg_mkdir_parent(AUTH_PASSWD_PATH) < 0) return -1;
         if (ext2_create_file_by_path(AUTH_PASSWD_PATH) < 0) return -1;
         inode = ext2_find_inode_by_path(AUTH_PASSWD_PATH);
         if (inode < 0) return -1;

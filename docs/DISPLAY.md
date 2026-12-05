@@ -1,7 +1,7 @@
 # Display modes and `setdisplay`
 
 This document describes how Piux selects and changes its video mode, the
-`/etc/display` configuration file and the `setdisplay` command.
+`/etc/xdg/piux/display` configuration file and the `setdisplay` command.
 
 ## Analysis of the existing graphics stack
 
@@ -21,7 +21,7 @@ This document describes how Piux selects and changes its video mode, the
   `timer_init(100)`). The timer tick is the only time base the kernel exposes.
   System calls use an interrupt gate (`0xEE`), so interrupts are disabled inside
   the kernel side of a syscall: a syscall must never wait for a tick.
-- **Filesystem.** `/etc/display` lives on the ext2 root. `ext2_write_file()`
+- **Filesystem.** `/etc/xdg/piux/display` lives on the ext2 root. `ext2_write_file()`
   refuses to shrink a file, so the record has a fixed size (see below).
 - **Desktop.** PDE (`user/desktop/desktop.c`) and the Terminal read the
   framebuffer geometry from globals filled by `user_api_init()`. They re-read
@@ -39,19 +39,18 @@ Refresh rates: **30 Hz** and **60 Hz**.
 
 ## Automatic detection
 
-At first boot (no `/etc/display`) the kernel picks the first mode the hardware
+At first boot (no `/etc/xdg/piux/display`) the kernel picks the first mode the hardware
 can drive, in this order: 720p, 1080p, 480p, at 60 Hz. "Can drive" is checked
 without changing the mode: the driver reads `VBE_DISPI_INDEX_VIDEO_MEMORY_64K`
 and compares the framebuffer size with the video memory size. The result
 is cached at boot, since the video memory does not change at runtime.
 
-Reading the monitor's EDID to find the panel's preferred mode is **not**
-implemented: the Bochs interface does not expose EDID, so the preference
-is a fixed order.
+The panel's preferred mode is **not** read from EDID: the driver uses the
+fixed order above.
 
 ## Configuration file
 
-`/etc/display` is a fixed 128-byte record:
+`/etc/xdg/piux/display` is a fixed 128-byte record:
 
 ```
 # Piux display configuration (managed by setdisplay)
@@ -73,14 +72,14 @@ The record has a fixed size because `ext2_write_file()` cannot shrink a file.
 
 `kernel/video/display.c` saves a configuration in two steps:
 
-1. Write the full record to `/etc/display.new`, read it back and compare it.
-2. Do the same for `/etc/display`.
+1. Write the full record to `/etc/xdg/piux/display.new`, read it back and compare it.
+2. Do the same for `/etc/xdg/piux/display`.
 
-An interruption during step 1 leaves `/etc/display` untouched. An interruption
-during step 2 leaves `/etc/display.new` with the complete new record. At boot:
+An interruption during step 1 leaves `/etc/xdg/piux/display` untouched. An interruption
+during step 2 leaves `/etc/xdg/piux/display.new` with the complete new record. At boot:
 
-- valid `/etc/display`: used;
-- otherwise valid `/etc/display.new`: used, and `/etc/display` is repaired from it;
+- valid `/etc/xdg/piux/display`: used;
+- otherwise valid `/etc/xdg/piux/display.new`: used, and `/etc/xdg/piux/display` is repaired from it;
 - otherwise: the mode is detected automatically, and both files are written.
 
 If the stored mode is not available on the current hardware, the kernel
@@ -112,7 +111,7 @@ block input. The monitor or emulator decides the real refresh rate.
 | Number | Name | Purpose |
 |---|---|---|
 | 33 | `SYS_DISPLAY_QUERY` | Fills `syscall_display_info_t`: current size and refresh, configured values, mode table, supported-mode mask, mode generation, timer ticks and driver name. |
-| 34 | `SYS_DISPLAY_SET` | Takes `syscall_display_request_t` (resolution, refresh, persist flag). Returns `DISPLAY_OK` or a negative code: `-1` invalid value, `-2` unsupported resolution, `-3` not available on this hardware, `-4` mode applied but `/etc/display` not written. |
+| 34 | `SYS_DISPLAY_SET` | Takes `syscall_display_request_t` (resolution, refresh, persist flag). Returns `DISPLAY_OK` or a negative code: `-1` invalid value, `-2` unsupported resolution, `-3` not available on this hardware, `-4` mode applied but `/etc/xdg/piux/display` not written. |
 
 ## Command: `setdisplay`
 
@@ -126,7 +125,7 @@ setdisplay -c         # current configuration only
 ```
 
 Options can be combined (`setdisplay -r 720 -fr 60`). Every successful change is
-saved to `/etc/display`. Errors print a message and leave the display unchanged.
+saved to `/etc/xdg/piux/display`. Errors print a message and leave the display unchanged.
 
 ## Limitations
 
@@ -141,4 +140,15 @@ saved to `/etc/display`. Errors print a message and leave the display unchanged.
 
 ## Testing
 
-See the test log in the pull request or the summary in the release notes.
+Run in QEMU (`qemu-system-i386`, `-vga std` unless noted), against a scratch copy of the disk image:
+
+- Boot with no `/etc/xdg/piux/display`: default written (720p, 60 Hz) and applied.
+- `setdisplay` listing, `-c`, `-r 1080`, `-fr 30`: live change, desktop and terminal re-laid out, record saved.
+- `-r 480`: the hardware grants 848x480 instead of 854x480; the sheared picture caused by a mismatched stride was fixed by writing the granted width to `VIRT_WIDTH`.
+- Reboot: the saved record (1080p, 30 Hz) is applied.
+- Corrupt `/etc/xdg/piux/display`: repaired from `/etc/xdg/piux/display.new`.
+- Both files missing: detected default written again.
+- Stored 1080p with `-vga none -device VGA,vgamem_mb=4`: fallback to 720p, file left untouched.
+- Invalid input: `-r 1440`, `-r abc`, `-r` (no value), `-fr 45`, `-x`: clear messages, nothing changed.
+
+Not tested: real hardware, and any device other than the QEMU Bochs VGA.

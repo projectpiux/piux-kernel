@@ -3,10 +3,11 @@
 
 #include <stdint.h>
 #include "../core/syscall.h"
+#include "../core/paths.h"
 
-#define DISPLAY_CONFIG_PATH "/etc/display"
+#define DISPLAY_CONFIG_PATH PIUX_PATH_DISPLAY
 
-/* Loads /etc/display (or detects a default), applies it and repairs the file
+/* Loads the display config (or detects a default), applies it and repairs the file
    when needed. Called once, right after the root filesystem is mounted. */
 void display_boot(void);
 

@@ -5,6 +5,9 @@
 #include "../kernel/fs/ext2.h"
 #include "../kernel/net/http.h"
 #include "../kernel/core/tls.h"
+#include "../kernel/core/paths.h"
+#include "../kernel/core/package_names.h"
+#include "../kernel/core/xdg.h"
 
 typedef void (*vga_puts_t)(const char*);
 typedef void (*vga_putc_t)(char);
@@ -53,32 +56,37 @@ static void build_remote_path(char *out, const char *pkg, const char *filename) 
     append_str(out, &length, filename);
 }
 
+/* Installed layout (FHS 3.0, /opt): /opt/<pkg>/bin/<pkg> is the program and
+   /opt/<pkg>/info its description. */
 static void build_local_dir(char *out, const char *pkg) {
     int length = 0;
-    append_str(out, &length, "/pkgs/");
+    append_str(out, &length, PIUX_PACKAGE_DIR "/");
     append_str(out, &length, pkg);
 }
 
 static void build_local_path(char *out, const char *pkg, const char *filename) {
     int length = 0;
-    append_str(out, &length, "/pkgs/");
+    append_str(out, &length, PIUX_PACKAGE_DIR "/");
     append_str(out, &length, pkg);
     append_str(out, &length, "/");
     append_str(out, &length, filename);
 }
 
-static int valid_package_name(const char *pkg) {
+static void build_binary_path(char *out, const char *pkg) {
     int length = 0;
-    for (int index = 0; pkg[index]; index++) {
-        char character = pkg[index];
-        length++;
-        if (length > 48) return 0;
-        if (!((character >= 'a' && character <= 'z') ||
-              (character >= 'A' && character <= 'Z') ||
-              (character >= '0' && character <= '9') || character == '-' || character == '_')) return 0;
-    }
-    return length > 0;
+    append_str(out, &length, PIUX_PACKAGE_DIR "/");
+    append_str(out, &length, pkg);
+    append_str(out, &length, "/bin/");
+    append_str(out, &length, pkg);
 }
+
+static void build_binary_dir(char *out, const char *pkg) {
+    int length = 0;
+    append_str(out, &length, PIUX_PACKAGE_DIR "/");
+    append_str(out, &length, pkg);
+    append_str(out, &length, "/bin");
+}
+
 
 static void print_u32(uint32_t value, vga_putc_t vga_putc) {
     char digits[10];
@@ -127,7 +135,7 @@ void cmd_pix(const char *param, vga_puts_t vga_puts, vga_putc_t vga_putc) {
     }
 
     if (match(tokens[0], "info") && count == 2) {
-        char local_path[80];
+        char local_path[160];
         char buffer[512];
         int bytes;
         build_local_path(local_path, tokens[1], "info");
@@ -145,8 +153,8 @@ void cmd_pix(const char *param, vga_puts_t vga_puts, vga_putc_t vga_putc) {
     }
 
     if (match(tokens[0], "where") && count == 2) {
-        char package_path[80];
-        build_local_path(package_path, tokens[1], tokens[1]);
+        char package_path[160];
+        build_binary_path(package_path, tokens[1]);
         if (ext2_find_inode_by_path(package_path) < 0) {
             vga_puts("Package '");
             vga_puts(tokens[1]);
@@ -159,15 +167,22 @@ void cmd_pix(const char *param, vga_puts_t vga_puts, vga_putc_t vga_putc) {
     }
 
     if (match(tokens[0], "remove") && count == 2) {
-        char package_path[80];
-        char info_local[80];
+        char package_path[160];
+        char info_local[160];
+        char bin_dir[160];
+        char pkg_dir[160];
         int removed_any = 0;
 
-        build_local_path(package_path, tokens[1], tokens[1]);
+        build_binary_path(package_path, tokens[1]);
         build_local_path(info_local, tokens[1], "info");
+        build_binary_dir(bin_dir, tokens[1]);
+        build_local_dir(pkg_dir, tokens[1]);
 
         if (ext2_delete_file_by_path(package_path) == 0) removed_any = 1;
         if (ext2_delete_file_by_path(info_local) == 0) removed_any = 1;
+        /* Directories go only when empty, so nothing else is lost. */
+        ext2_delete_directory_by_path(bin_dir);
+        ext2_delete_directory_by_path(pkg_dir);
 
         if (!removed_any) {
             vga_puts("Package '");
@@ -182,15 +197,16 @@ void cmd_pix(const char *param, vga_puts_t vga_puts, vga_putc_t vga_putc) {
     }
 
     if (match(tokens[0], "install") && count == 2) {
-        char local_dir[80];
+        char local_dir[160];
+        char bin_dir[160];
         char elf_basename[68];
-        char elf_local[80];
-        char info_local[80];
+        char elf_local[160];
+        char info_local[160];
         int elf_bytes;
         int info_bytes;
         uint32_t target_ip;
 
-        if (!valid_package_name(tokens[1])) {
+        if (!piux_package_name_valid(tokens[1])) {
             vga_puts("Invalid package name\n");
             return;
         }
@@ -201,15 +217,15 @@ void cmd_pix(const char *param, vga_puts_t vga_puts, vga_putc_t vga_putc) {
         if (!net_resolve_host(PIX_HOST, &target_ip)) target_ip = net_parse_ip(PIX_FALLBACK_IP);
         repo_ip = target_ip;
 
-        if (ext2_find_inode_by_path("/pkgs") < 0) ext2_create_directory_by_path("/pkgs");
         build_local_dir(local_dir, tokens[1]);
-        if (ext2_find_inode_by_path(local_dir) < 0 && ext2_create_directory_by_path(local_dir) < 0) {
+        build_binary_dir(bin_dir, tokens[1]);
+        if (xdg_mkdir_p(bin_dir) < 0) {
             vga_puts("Failed to create package directory\n");
             return;
         }
 
         build_pkg_basename(elf_basename, tokens[1]);
-        build_local_path(elf_local, tokens[1], tokens[1]);
+        build_binary_path(elf_local, tokens[1]);
         build_local_path(info_local, tokens[1], "info");
 
         elf_bytes = fetch_package_file(tokens[1], elf_basename, elf_local);

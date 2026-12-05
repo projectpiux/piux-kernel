@@ -23,5 +23,6 @@ uint8_t keyboard_get_last_scancode(void);
 void keyboard_set_layout(keyboard_layout_t layout);
 keyboard_layout_t keyboard_get_layout(void);
 void keyboard_load_layout_from_config(void);
+void keyboard_load_user_layout(void);
 
 #endif

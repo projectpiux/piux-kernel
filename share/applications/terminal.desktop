@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Terminal
+Comment=Run commands in the Piux kernel shell
+X-Piux-Builtin=terminal
+Icon=terminal
+Terminal=false

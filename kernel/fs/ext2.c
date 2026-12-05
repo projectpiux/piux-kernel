@@ -69,6 +69,17 @@ static int write_group_descriptor(uint32_t group, const ext2_group_descriptor_t 
     return ext2_write_block(block, block_buffer);
 }
 
+/* Keeps the group's used_dirs_count in step with directories created or
+   removed. mke2fs sets it, e2fsck checks it, so the driver must maintain it. */
+static int adjust_used_dirs(uint32_t inode_num, int delta) {
+    uint32_t group = (inode_num - 1) / fs.superblock.inodes_per_group;
+    ext2_group_descriptor_t descriptor;
+    if (read_group_descriptor(group, &descriptor) < 0) return -1;
+    if (delta > 0) descriptor.used_dirs_count++;
+    else if (descriptor.used_dirs_count > 0) descriptor.used_dirs_count--;
+    return write_group_descriptor(group, &descriptor);
+}
+
 static int write_superblock(void) {
     uint8_t buffer[1024];
     if (ata_read_sectors(2, 2, buffer) < 0) return -1;
@@ -591,6 +602,7 @@ int ext2_create_directory(const char *dirname) {
         add_directory_entry(&parent, inode_num, dirname, EXT2_FT_DIR) < 0) return -1;
     parent.links_count++;
     if (ext2_write_inode(fs.current_dir_inode, &parent) < 0) return -1;
+    if (adjust_used_dirs(inode_num, 1) < 0) return -1;
     return (int)inode_num;
 }
 
@@ -751,3 +763,94 @@ int ext2_delete_file_by_path(const char *path) {
     return 0;
 }
 
+/* Moves a regular file to another name, possibly in another directory. The
+   data blocks and the inode stay where they are, so no size limit applies.
+   Refuses directories and existing targets. */
+int ext2_rename_by_path(const char *from, const char *to) {
+    char from_parent[256];
+    char from_name[EXT2_MAX_NAME_LEN + 1];
+    char to_parent[256];
+    char to_name[EXT2_MAX_NAME_LEN + 1];
+    ext2_inode_t source_dir;
+    ext2_inode_t target_dir;
+    ext2_inode_t file;
+    int source_dir_num;
+    int target_dir_num;
+    int file_num;
+
+    if (!fs_initialized || split_parent_path(from, from_parent, from_name) < 0 ||
+        split_parent_path(to, to_parent, to_name) < 0) return -1;
+    if (name_length(to_name) == 0 || name_length(to_name) > EXT2_MAX_NAME_LEN) return -1;
+    source_dir_num = from_parent[0] == '\0' ? (int)fs.current_dir_inode : ext2_find_inode_by_path(from_parent);
+    target_dir_num = to_parent[0] == '\0' ? (int)fs.current_dir_inode : ext2_find_inode_by_path(to_parent);
+    if (source_dir_num < 0 || target_dir_num < 0) return -1;
+    file_num = ext2_find_inode_in_dir((uint32_t)source_dir_num, from_name);
+    if (file_num < 0 || ext2_find_inode_in_dir((uint32_t)target_dir_num, to_name) >= 0) return -1;
+    if (ext2_read_inode((uint32_t)file_num, &file) < 0 || (file.mode & EXT2_S_IFMT) != EXT2_S_IFREG) return -1;
+    if (ext2_read_inode((uint32_t)target_dir_num, &target_dir) < 0 ||
+        (target_dir.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -1;
+
+    /* Add the new name first: if that fails, nothing has changed. */
+    if (add_directory_entry(&target_dir, (uint32_t)file_num, to_name, EXT2_FT_REG_FILE) < 0 ||
+        ext2_write_inode((uint32_t)target_dir_num, &target_dir) < 0) return -1;
+
+    /* Re-read the source: it may be the same directory that just grew. */
+    if (ext2_read_inode((uint32_t)source_dir_num, &source_dir) < 0 ||
+        remove_directory_entry(&source_dir, from_name) < 0) return -1;
+    return 0;
+}
+
+/* True when a directory holds nothing but "." and "..". */
+static int directory_is_empty(const ext2_inode_t *directory) {
+    uint32_t blocks = block_count_for_size(directory->size);
+    for (uint32_t logical = 0; logical < blocks; logical++) {
+        uint32_t physical;
+        uint32_t offset = 0;
+        if (inode_block(directory, logical, &physical) < 0 || physical == 0 ||
+            ext2_read_block(physical, block_buffer) < 0) return 0;
+        while (offset + 8 <= fs.block_size) {
+            ext2_dir_entry_t *entry = (ext2_dir_entry_t *)(block_buffer + offset);
+            if (entry->rec_len < 8 || entry->rec_len > fs.block_size - offset || entry->name_len > entry->rec_len - 8) return 0;
+            if (entry->inode != 0 && !(entry->name_len == 1 && entry->name[0] == '.') &&
+                !(entry->name_len == 2 && entry->name[0] == '.' && entry->name[1] == '.')) return 0;
+            offset += entry->rec_len;
+        }
+    }
+    return 1;
+}
+
+/* Removes an empty directory, the counterpart of ext2_create_directory().
+   Refuses the root,
+   the current directory and any directory that still has entries. */
+int ext2_delete_directory_by_path(const char *path) {
+    char parent_path[256];
+    char name[EXT2_MAX_NAME_LEN + 1];
+    ext2_inode_t parent;
+    ext2_inode_t directory;
+    int parent_num;
+    int dir_num;
+    uint32_t blocks;
+
+    if (!fs_initialized || split_parent_path(path, parent_path, name) < 0) return -1;
+    parent_num = parent_path[0] == '\0' ? (int)fs.current_dir_inode : ext2_find_inode_by_path(parent_path);
+    if (parent_num < 0 || ext2_read_inode((uint32_t)parent_num, &parent) < 0) return -1;
+    dir_num = ext2_find_inode_in_dir((uint32_t)parent_num, name);
+    if (dir_num < 0 || dir_num == 2 || (uint32_t)dir_num == fs.current_dir_inode) return -1;
+    if (ext2_read_inode((uint32_t)dir_num, &directory) < 0 || (directory.mode & EXT2_S_IFMT) != EXT2_S_IFDIR) return -1;
+    if (directory.indirect_block || directory.doubly_indirect_block || !directory_is_empty(&directory)) return -1;
+
+    if (remove_directory_entry(&parent, name) < 0) return -1;
+    if (parent.links_count > 0) parent.links_count--;
+    if (ext2_write_inode((uint32_t)parent_num, &parent) < 0) return -1;
+
+    blocks = block_count_for_size(directory.size);
+    for (uint32_t logical = 0; logical < blocks; logical++) {
+        uint32_t physical;
+        if (inode_block(&directory, logical, &physical) == 0 && physical != 0) free_block(physical);
+    }
+    memset_safe(&directory, 0, sizeof(directory));
+    ext2_write_inode((uint32_t)dir_num, &directory);
+    if (adjust_used_dirs((uint32_t)dir_num, -1) < 0) return -1;
+    free_inode((uint32_t)dir_num);
+    return 0;
+}

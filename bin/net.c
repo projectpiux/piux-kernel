@@ -7,6 +7,8 @@
 #include "../kernel/net/udp.h"
 #include "../kernel/net/http.h"
 #include "../kernel/fs/vfs.h"
+#include "../kernel/core/paths.h"
+#include "../kernel/core/xdg.h"
 
 typedef void (*vga_puts_t)(const char*);
 typedef void (*vga_putc_t)(char);
@@ -123,10 +125,12 @@ static void show_status(vga_puts_t vga_puts, vga_putc_t vga_putc) {
 }
 
 static int fetch_response_body(uint32_t target, uint16_t port, const char *host, const char *path, char *buffer, uint32_t buffer_size) {
-    const char *temp_path = "/tmp/http_fetch.txt";
+    char temp_path[192];
     int fd;
     int bytes;
 
+    if (xdg_resolve("XDG_CACHE_HOME", "/.cache", PIUX_USER_HTTP_CACHE, temp_path, sizeof(temp_path)) < 0) return -1;
+    if (xdg_mkdir_parent(temp_path) < 0) return -1;
     fd = vfs_open(temp_path, VFS_O_WRITE | VFS_O_CREATE);
     if (fd < 0) return -1;
     bytes = http_get_to_fd(target, port, path, host, fd);

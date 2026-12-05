@@ -245,6 +245,13 @@ static void terminal_replace_input(const char *text) {
         terminal_putc(terminal.input[index]);
 }
 
+int terminal_run_command(const char *command) {
+    if (!output_terminal || terminal.job_running || !command || !command[0]) return -1;
+    terminal_replace_input(command);
+    terminal_submit();
+    return 0;
+}
+
 static void terminal_handle_event(app_context_t *context, const app_event_t *event) {
     static char history[8][TERMINAL_MAX_INPUT];
     static int history_count;

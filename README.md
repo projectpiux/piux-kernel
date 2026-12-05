@@ -173,7 +173,7 @@ Type `help` at any time to list the available commands.
 
 ### Display
 
-Piux configures the video mode at boot from `/etc/display` (created automatically on first boot) and changes it live with `setdisplay`:
+Piux configures the video mode at boot from `/etc/xdg/piux/display` (created automatically on first boot) and changes it live with `setdisplay`:
 
 ```bash
 setdisplay            # list the modes and show the current configuration
@@ -182,7 +182,7 @@ setdisplay -fr 60     # refresh rate: 30 or 60
 setdisplay -c         # show the configuration currently applied
 ```
 
-Changes apply immediately, without a reboot, and are saved to `/etc/display`. The refresh rate limits how often frames are presented; the scan-out rate itself is set by the display or emulator. Full details, including the hardware limitations, are in [`docs/DISPLAY.md`](docs/DISPLAY.md).
+Changes apply immediately, without a reboot, and are saved to `/etc/xdg/piux/display`. The refresh rate limits how often frames are presented; the scan-out rate itself is set by the display or emulator. Full details, including the hardware limitations, are in [`docs/DISPLAY.md`](docs/DISPLAY.md).
 
 ---
 
@@ -206,7 +206,7 @@ Piux ships with PDE, a mouse- and keyboard-driven desktop whose interface and re
 └──────┘   └──────┘   └──────────────┘   └─────────────┘   └───────────────────┘   └─────────────┘
 ```
 
-**Filesystem.** Everything is exposed through a Unix-like VFS with file descriptors and device nodes such as `/dev/console` and `/dev/hda`. Piux follows Unix's *everything is a file* philosophy: device nodes (`/dev/console`, `/dev/tty`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/keyboard`, `/dev/null`, `/dev/zero`, `/dev/hda`) and the live kernel state under `/proc` (`/proc/uptime`, `/proc/meminfo`, `/proc/version`, `/proc/cmdline`, `/proc/uname`, `/proc/mounts`, `/proc/net/dev`, `/proc/net/route` and `/proc/<pid>/{status,cmdline,stat,maps,environ}`, plus `/proc/self`) are all opened, read and closed exactly like regular files. `cat /proc/uptime` needs no special case. The ext2 driver is non-journaled and supports direct, single- and double-indirect blocks, file creation, reading, writing and deletion. Without a disk, Piux falls back to RAMFS.
+**Filesystem.** Configuration follows the XDG Base Directory layout (system files in `/etc/xdg/piux/`, accounts and state in `/var/lib/piux/`, per-user files under `$XDG_*_HOME`); see [`docs/XDG.md`](docs/XDG.md). Everything is exposed through a Unix-like VFS with file descriptors and device nodes such as `/dev/console` and `/dev/hda`. Piux follows Unix's *everything is a file* philosophy: device nodes (`/dev/console`, `/dev/tty`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, `/dev/keyboard`, `/dev/null`, `/dev/zero`, `/dev/hda`) and the live kernel state under `/proc` (`/proc/uptime`, `/proc/meminfo`, `/proc/version`, `/proc/cmdline`, `/proc/uname`, `/proc/mounts`, `/proc/net/dev`, `/proc/net/route` and `/proc/<pid>/{status,cmdline,stat,maps,environ}`, plus `/proc/self`) are all opened, read and closed exactly like regular files. `cat /proc/uptime` needs no special case. The ext2 driver is non-journaled and supports direct, single- and double-indirect blocks, file creation, reading, writing and deletion. Without a disk, Piux falls back to RAMFS.
 
 **Processes.** The kernel provides `int 0x80` syscalls, a kernel/user GDT with TSS, isolated page directories and a preemptive round-robin scheduler for ring3 ELF processes. `/sbin/init.elf` runs as PID 1 and is controlled by `initctl` over the PIUX-IPC/1 mailbox protocol (`docs/INIT.md`); if init is missing the kernel starts a recovery shell. The desktop terminal sends each command line to the kernel shell through a checked syscall. Shell built-ins run as kernel handlers. The coreutils (`ls`, `cat`, `echo`, `touch`, `mkdir`, `setdisplay`) and other programs are user-space ELF files in `/usr/bin`, found through the `PATH` environment variable and run as background jobs, so the desktop keeps responding while they run (see `docs/USERSPACE.md`).
 
@@ -214,7 +214,7 @@ Piux ships with PDE, a mouse- and keyboard-driven desktop whose interface and re
 
 **Modules.** The core binary is small on purpose: the VFS, the command table, the network stack and the installer are built as relocatable modules (`/lib/modules/*.mod`) that the kernel links into itself at boot through its own ELF loader and kernel-symbol table. They run in kernel mode, in the same address space, but are versioned, dependency-ordered and reloadable — a monolithic kernel with a clean core/module boundary. See `docs/MODULES.md`.
 
-**Graphics.** Text is rendered directly into the framebuffer with a software bitmap font. The interfaces draw into a back buffer and present complete frames, which avoids flicker. The display module (`kernel/video/display.c`) owns the mode table, the automatic detection (Bochs VBE/BGA), the `/etc/display` file and the live mode change; `setdisplay` is only its front end. See `docs/DISPLAY.md`.
+**Graphics.** Text is rendered directly into the framebuffer with a software bitmap font. The interfaces draw into a back buffer and present complete frames, which avoids flicker. The display module (`kernel/video/display.c`) owns the mode table, the automatic detection (Bochs VBE/BGA), the `/etc/xdg/piux/display` file and the live mode change; `setdisplay` is only its front end. See `docs/DISPLAY.md`.
 
 **Network.** A polling-mode RTL8139 driver with ARP, IPv4, ICMP, UDP and a minimal single-connection TCP client, enough for HTTP downloads and the `pix` package manager.
 

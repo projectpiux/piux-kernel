@@ -35,7 +35,9 @@
 │   ├── EXAMPLE-C-EXECUTABLE.md
 │   ├── INIT.md
 │   ├── MODULES.md
-│   └── USERSPACE.md
+│   ├── USERSPACE.md
+│   ├── DESKTOP.md
+│   └── XDG.md
 ├── etc
 │   └── os-infos
 ├── fast-all.sh
@@ -72,6 +74,8 @@
 │   │   ├── mouse.c
 │   │   ├── mouse.h
 │   │   ├── net_module.h
+│   │   ├── paths.h
+│   │   ├── package_names.h
 │   │   ├── piux_module.h
 │   │   ├── job.c
 │   │   ├── job.h
@@ -90,7 +94,9 @@
 │   │   ├── tls.h
 │   │   ├── vfs_module.h
 │   │   ├── vga_log.c
-│   │   └── vga_log.h
+│   │   ├── vga_log.h
+│   │   ├── xdg.c
+│   │   └── xdg.h
 │   ├── drivers
 │   │   ├── pci.c
 │   │   ├── pci.h
@@ -149,6 +155,11 @@
 ├── README.md
 ├── THANK-YOU-CONTRIBUTORS.md
 ├── TREE.txt
+├── share
+│   └── applications
+│       ├── about.desktop
+│       ├── systeminfo.desktop
+│       └── terminal.desktop
 ├── tui
 │   └── installer
 │       ├── installer.c
@@ -156,6 +167,9 @@
 └── user
     ├── apps
     │   ├── app.h
+    │   ├── about
+    │   │   ├── about.c
+    │   │   └── about.h
     │   ├── systeminfo
     │   │   ├── systeminfo.c
     │   │   └── systeminfo.h
@@ -167,6 +181,8 @@
     │   ├── app_registry.h
     │   ├── desktop.c
     │   ├── desktop.h
+    │   ├── desktop_entries.c
+    │   ├── desktop_entries.h
     │   ├── keyboard.h
     │   ├── launcher.c
     │   ├── launcher.h

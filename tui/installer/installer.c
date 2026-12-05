@@ -4,6 +4,8 @@
 
 #include "../../kernel/fs/ext2.h"
 #include "../../kernel/core/keyboard.h"
+#include "../../kernel/core/paths.h"
+#include "../../kernel/core/xdg.h"
 #include "installer.h"
 #include "../../kernel/core/auth.h"
 #include "../../kernel/video/video.h"
@@ -233,8 +235,7 @@ static int read_line(char *buffer, int size, int secret) {
 }
 
 static int ensure_directory(const char *path) {
-    if (ext2_find_inode_by_path(path) >= 0) return 0;
-    return ext2_create_directory_by_path(path) < 0 ? -1 : 0;
+    return xdg_mkdir_p(path);
 }
 
 static int write_config(const char *path, const char *content) {
@@ -300,8 +301,8 @@ static int select_keyboard_layout(void) {
 
     keyboard_set_layout(choice == 1 ? KEYBOARD_LAYOUT_IT : KEYBOARD_LAYOUT_US);
 
-    if (ensure_directory("/.config") < 0 ||
-        write_config("/.config/keyboard.conf", choice == 1 ? "layout=it\n" : "layout=us\n") < 0) {
+    if (ensure_directory(PIUX_SYSTEM_CONFIG_DIR) < 0 ||
+        write_config(PIUX_PATH_KEYBOARD_CONF, choice == 1 ? "layout=it\n" : "layout=us\n") < 0) {
         print_header(1, "Keyboard layout");
         show_error("Cannot save the keyboard layout to the filesystem.");
         return -1;
@@ -324,20 +325,52 @@ static int report_step(const char *label, int result) {
 
 static int create_system_tree(void) {
     static const char *directories[] = {
-        "/.config", "/bin", "/boot", "/dev", "/etc", "/etc/piux", "/home", "/lib",
-        "/lib/modules", "/mnt", "/opt", "/proc", "/root", "/run", "/sbin",
-        "/tmp", "/usr", "/usr/bin", "/var", "/var/log", "/var/tmp"
+        "/bin", "/boot", "/dev", "/etc", "/etc/xdg", "/etc/xdg/piux", "/home", "/lib",
+        "/lib/modules", "/mnt", "/opt", "/proc", "/root", "/run", "/run/user", "/sbin",
+        "/tmp", "/usr", "/usr/bin", "/usr/local", "/usr/local/share", "/usr/share", "/usr/share/applications",
+        "/var", "/var/lib", "/var/lib/piux", "/var/log", "/var/tmp"
     };
     int count = sizeof(directories) / sizeof(directories[0]);
     for (int i = 0; i < count; i++) {
         if (report_step(directories[i], ensure_directory(directories[i])) < 0) return -1;
     }
-    if (report_step("/.config/system.conf",
-            write_config("/.config/system.conf", "root=/dev/hda\nfilesystem=ext2\ninit=/sbin/init.elf\n")) < 0) return -1;
-    if (report_step("/.config/disk.conf",
-            write_config("/.config/disk.conf", "device=/dev/hda\nfilesystem=ext2\nmountpoint=/\n")) < 0) return -1;
-    if (report_step("/etc/piux/init.conf",
-            write_config("/etc/piux/init.conf", "# Piux init configuration.\n# Use hashtags for comments or disabled commands.\n\n[STARTUP]\npde\n\n")) < 0) return -1;
+    if (report_step(PIUX_PATH_SYSTEM_CONF,
+            write_config(PIUX_PATH_SYSTEM_CONF, "root=/dev/hda\nfilesystem=ext2\ninit=/sbin/init.elf\n")) < 0) return -1;
+    if (report_step(PIUX_PATH_DISK_CONF,
+            write_config(PIUX_PATH_DISK_CONF, "device=/dev/hda\nfilesystem=ext2\nmountpoint=/\n")) < 0) return -1;
+    if (report_step(PIUX_PATH_INIT_CONF,
+            write_config(PIUX_PATH_INIT_CONF, "# Piux init configuration.\n# Use hashtags for comments or disabled commands.\n\n[STARTUP]\npde\n\n")) < 0) return -1;
+    /* Same content as share/applications/*.desktop (copied by the Makefile). */
+    if (report_step("/usr/share/applications/terminal.desktop",
+            write_config("/usr/share/applications/terminal.desktop",
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Version=1.0\n"
+                "Name=Terminal\n"
+                "Comment=Run commands in the Piux kernel shell\n"
+                "X-Piux-Builtin=terminal\n"
+                "Icon=terminal\n"
+                "Terminal=false\n")) < 0) return -1;
+    if (report_step("/usr/share/applications/systeminfo.desktop",
+            write_config("/usr/share/applications/systeminfo.desktop",
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Version=1.0\n"
+                "Name=System Info\n"
+                "Comment=Kernel, memory, display and network information\n"
+                "X-Piux-Builtin=systeminfo\n"
+                "Icon=systeminfo\n"
+                "Terminal=false\n")) < 0) return -1;
+    if (report_step("/usr/share/applications/about.desktop",
+            write_config("/usr/share/applications/about.desktop",
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Version=1.0\n"
+                "Name=About Piux\n"
+                "Comment=What Piux is, its GPLv3 license and project links\n"
+                "X-Piux-Builtin=about\n"
+                "Icon=about\n"
+                "Terminal=false\n")) < 0) return -1;
     if (report_step("/etc/fstab",
             write_new_file("/etc/fstab", "/dev/hda / ext2 defaults 0 1\n")) < 0) return -1;
     return 0;
@@ -352,7 +385,7 @@ static int install_system(void) {
         return -1;
     }
     print_text("\n  Filesystem tree created.\n");
-    print_text("  Configuration stored in /.config/.\n\n");
+    print_text("  Configuration stored in /etc/xdg/piux/, accounts in /var/lib/piux/.\n\n");
     wait_enter("  Press Enter to continue with management.");
     return 0;
 }
@@ -397,7 +430,6 @@ static int ask_password(char *password, char *confirmation, int size) {
 
 static int write_user_files(const char *username, int sudoer) {
     char sudoers[128];
-    char home[AUTH_USERNAME_SIZE + 7];
     int offset = 0;
 
     sudoers[0] = '\0';
@@ -406,15 +438,33 @@ static int write_user_files(const char *username, int sudoer) {
         if (append_text(sudoers, sizeof(sudoers), &offset, username) < 0) return -1;
         if (append_text(sudoers, sizeof(sudoers), &offset, " ALL=(ALL) ALL\n") < 0) return -1;
     }
-    if (write_config("/.config/sudoers", sudoers) < 0) return -1;
-    if (sudoer && write_config("/.config/sudo-user", username) < 0) return -1;
+    if (ensure_directory(PIUX_SYSTEM_CONFIG_DIR) < 0) return -1;
+    if (write_config(PIUX_PATH_SUDOERS, sudoers) < 0) return -1;
+    if (ensure_directory(PIUX_SYSTEM_STATE_DIR) < 0) return -1;
+    if (sudoer && write_config(PIUX_PATH_SUDO_USER, username) < 0) return -1;
+    return append_config_line(PIUX_PATH_USERS, username);
+}
 
-    offset = 0;
+/* Creates the user's home and the XDG base directories inside it. */
+static int create_user_home(const char *username) {
+    static const char *subdirectories[] = {
+        "", "/.config", "/.cache", "/.local", "/.local/share", "/.local/state"
+    };
+    char home[AUTH_USERNAME_SIZE + 7];
+    char path[AUTH_USERNAME_SIZE + 48];
+    int offset = 0;
+
     home[0] = '\0';
     if (append_text(home, sizeof(home), &offset, "/home/") < 0) return -1;
     if (append_text(home, sizeof(home), &offset, username) < 0) return -1;
-    if (ensure_directory(home) < 0) return -1;
-    return append_config_line("/.config/users", username);
+    for (unsigned int index = 0; index < sizeof(subdirectories) / sizeof(subdirectories[0]); index++) {
+        offset = 0;
+        path[0] = '\0';
+        if (append_text(path, sizeof(path), &offset, home) < 0) return -1;
+        if (append_text(path, sizeof(path), &offset, subdirectories[index]) < 0) return -1;
+        if (ensure_directory(path) < 0) return -1;
+    }
+    return 0;
 }
 
 static int create_user_step(void) {
@@ -447,7 +497,7 @@ static int create_user_step(void) {
         return -1;
     }
 
-    if (write_user_files(username, sudoer) < 0) {
+    if (write_user_files(username, sudoer) < 0 || create_user_home(username) < 0) {
         print_header(3, "Create the first user");
         show_error("Could not write the user configuration.");
         return -1;
@@ -456,19 +506,17 @@ static int create_user_step(void) {
 }
 
 static int complete_installation(void) {
-    int created, written;
+    int written;
 
     print_header(3, "Finishing installation");
 
-    if (report_step("/.config/installed", write_config("/.config/installed", "yes\n")) < 0) {
+    if (report_step(PIUX_PATH_INSTALLED, write_config(PIUX_PATH_INSTALLED, "yes\n")) < 0) {
         show_error("Cannot mark the system as installed.");
         return -1;
     }
 
-    created = ext2_create_file(".piux-first-boot");
-    written = created >= 0 || ext2_find_inode_by_path("/.piux-first-boot") >= 0
-              ? ext2_write_file_by_name(".piux-first-boot", "1", 1) : -1;
-    report_step("first-boot flag", written);
+    written = ensure_directory(PIUX_SYSTEM_STATE_DIR) < 0 ? -1 : write_config(PIUX_PATH_FIRST_BOOT, "1");
+    report_step(PIUX_PATH_FIRST_BOOT, written);
 
     print_text("\n  Installation complete.\n");
     print_text("  The system will reboot now.\n\n");

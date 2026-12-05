@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "../user/lib/api.h"
+#include "../kernel/core/paths.h"
 #include "../user/lib/ustr.h"
 #include "init.h"
 
@@ -291,7 +292,7 @@ static void handle_request(piux_ipc_msg_t *request) {
     }
     if (request->op == INITOP_RELOAD_CONFIG) {
         service_count = 0;
-        parse_config("/etc/piux/init.conf");
+        parse_config(PIUX_PATH_INIT_CONF);
         reply(request, IPC_OK, 0);
         return;
     }
@@ -351,7 +352,7 @@ static void handle_request(piux_ipc_msg_t *request) {
 int init_main(void) {
     static const char banner[] = "Piux init starting\n";
     user_write(banner, (int)sizeof(banner) - 1);
-    parse_config("/etc/piux/init.conf");
+    parse_config(PIUX_PATH_INIT_CONF);
 
     for (int index = 0; index < service_count; index++) {
         service_t *service = &services[index];

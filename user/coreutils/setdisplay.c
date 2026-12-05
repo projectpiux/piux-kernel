@@ -1,8 +1,9 @@
 #include "common.h"
+#include "../../kernel/core/paths.h"
 
 /*
  * setdisplay only parses its arguments and calls SYS_DISPLAY_QUERY /
- * SYS_DISPLAY_SET. The mode table, detection and /etc/display handling live in
+ * SYS_DISPLAY_SET. The mode table, detection and /etc/xdg/piux/display handling live in
  * the kernel (kernel/video/display.c).
  */
 
@@ -78,7 +79,7 @@ static void print_configuration(const syscall_display_info_t *info) {
     put_number(info->refresh_rate);
     put_text(" Hz (software present pacing)\n  driver:     ");
     put_text(info->driver);
-    put_text("\n  config:     /etc/display (resolution=");
+    put_text("\n  config:     " PIUX_PATH_DISPLAY " (resolution=");
     if (info->configured_resolution) put_number(info->configured_resolution);
     else put_text("none");
     put_text(", refresh_rate=");
@@ -219,7 +220,7 @@ void _start(void) {
     }
     if (user_display_query(&info) < 0) user_exit(1);
     if (result == DISPLAY_EWRITE) {
-        put_text("setdisplay: mode applied, but /etc/display could not be written\n");
+        put_text("setdisplay: mode applied, but " PIUX_PATH_DISPLAY " could not be written\n");
         user_exit(1);
     }
     put_text("Display set to ");
@@ -228,7 +229,7 @@ void _start(void) {
     put_number(info.height);
     put_text(" @ ");
     put_number(info.refresh_rate);
-    put_text(" Hz (saved to /etc/display)\n");
+    put_text(" Hz (saved to " PIUX_PATH_DISPLAY ")\n");
     if (has_resolution) {
         for (int i = 0; i < DISPLAY_MODE_COUNT; i++) {
             if (info.mode_resolution[i] != request.resolution) continue;

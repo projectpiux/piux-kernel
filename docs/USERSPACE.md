@@ -117,7 +117,7 @@ arguments as a single string (`SYS_GETARGS`):
 - `mkdir` uses `SYS_MKDIR`; `cat`, `echo` and `touch` only use the existing
   `SYS_OPEN`/`SYS_READ`/`SYS_WRITE`/`SYS_CLOSE` calls.
 - `setdisplay` only parses its arguments and calls `SYS_DISPLAY_QUERY` and
-  `SYS_DISPLAY_SET`. The mode table, detection and `/etc/display` live in the
+  `SYS_DISPLAY_SET`. The mode table, detection and `/etc/xdg/piux/display` live in the
   kernel (`kernel/video/display.c`), see `docs/DISPLAY.md`.
 
 `build/<arch>/user/isolation_test.elf` attempts to read kernel memory and should exit
