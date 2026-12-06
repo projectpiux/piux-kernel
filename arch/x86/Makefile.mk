@@ -72,6 +72,7 @@ COREUTILS_ELFS := $(patsubst %,$(ARCH_BUILD)/user/coreutils/%.elf,$(COREUTILS))
 COREUTILS_OBJ := $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 USER_PROGRAMS := $(ARCH_BUILD)/user/hello.elf $(ARCH_BUILD)/user/isolation_test.elf \
                  $(ARCH_BUILD)/user/desktop.elf \
+                 $(ARCH_BUILD)/user/cc.elf \
                  $(ARCH_BUILD)/init/init.elf $(ARCH_BUILD)/bin/initctl.elf \
                  $(COREUTILS_ELFS)
 
@@ -237,6 +238,24 @@ $(ARCH_BUILD)/bin/initctl.o: bin/initctl.c
 $(ARCH_BUILD)/bin/initctl.elf: $(INITCTL_OBJ) user/user.ld
 	$(LD) -T user/user.ld -m $(ARCH_LD_TARGET) -nostdlib -o $@ $(INITCTL_OBJ)
 
+# cc, the C compiler of Piux, and the C library it compiles against (user/libc).
+# -fwrapv: the compiler code relies on 32-bit wrap-around; -fno-builtin keeps
+# gcc from turning loops into calls to library functions it does not have.
+# -Wno-int-conversion: vformat reads string arguments as ints, as cc does not
+# distinguish pointers from ints; gcc would reject the same code.
+CC_FLAGS := $(CFLAGS) -fwrapv -fno-builtin -Wno-int-conversion -I user/libc
+
+$(ARCH_BUILD)/user/libc/start.o: user/libc/start.S
+	@mkdir -p $(dir $@)
+	$(CC) -m32 -c -o $@ $<
+
+$(ARCH_BUILD)/user/cc/cc.o: user/cc/cc.c user/libc/piux.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CC_FLAGS) -c -o $@ $<
+
+$(ARCH_BUILD)/user/cc.elf: $(ARCH_BUILD)/user/cc/cc.o $(ARCH_BUILD)/user/libc/start.o user/user.ld
+	$(LD) -T user/user.ld -m $(ARCH_LD_TARGET) -nostdlib -o $@ $(ARCH_BUILD)/user/cc/cc.o $(ARCH_BUILD)/user/libc/start.o
+
 $(ARCH_BUILD)/user/coreutils/%.o: user/coreutils/%.c user/coreutils/common.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -258,6 +277,24 @@ install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES) $(FILEMANAGER_IC
 	debugfs -w -R "write $(ARCH_BUILD)/user/hello.elf /usr/bin/hello" $(DISK)
 	debugfs -w -R "rm /usr/bin/isolation-test" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write $(ARCH_BUILD)/user/isolation_test.elf /usr/bin/isolation-test" $(DISK)
+	debugfs -w -R "mkdir /usr/include" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "mkdir /usr/share/cc" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "rm /usr/bin/cc" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write $(ARCH_BUILD)/user/cc.elf /usr/bin/cc" $(DISK)
+	debugfs -w -R "rm /usr/include/piux.h" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/libc/piux.h /usr/include/piux.h" $(DISK)
+	debugfs -w -R "rm /usr/include/stdio.h" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/libc/stdio.h /usr/include/stdio.h" $(DISK)
+	debugfs -w -R "rm /usr/share/cc/hello.c" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/cc/examples/hello.c /usr/share/cc/hello.c" $(DISK)
+	debugfs -w -R "rm /usr/share/cc/calc.c" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/cc/examples/calc.c /usr/share/cc/calc.c" $(DISK)
+	debugfs -w -R "rm /usr/share/cc/cc.c" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/cc/cc.c /usr/share/cc/cc.c" $(DISK)
+	debugfs -w -R "rm /usr/share/cc/stdio_test.c" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/cc/examples/stdio_test.c /usr/share/cc/stdio_test.c" $(DISK)
+	debugfs -w -R "rm /usr/share/cc/printf_test.c" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/cc/examples/printf_test.c /usr/share/cc/printf_test.c" $(DISK)
 	debugfs -w -R "mkdir /sbin" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "rm /sbin/init.elf" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write $(ARCH_BUILD)/init/init.elf /sbin/init.elf" $(DISK)

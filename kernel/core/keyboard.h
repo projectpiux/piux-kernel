@@ -8,6 +8,13 @@
 #define KEY_ARROW_LEFT  0x102
 #define KEY_ARROW_RIGHT 0x103
 #define KEY_DELETE      0x104
+#define KEY_HOME        0x105
+#define KEY_END         0x106
+#define KEY_PAGE_UP     0x107
+#define KEY_PAGE_DOWN   0x108
+#define KEY_INSERT      0x109
+/* F1 to F12 are KEY_F1 + n for n from 0 to 11. */
+#define KEY_F1          0x110
 
 typedef enum {
     KEYBOARD_LAYOUT_US = 0,
