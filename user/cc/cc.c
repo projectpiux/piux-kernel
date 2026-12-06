@@ -29,11 +29,24 @@
 #define OP_OR 15
 #define OP_SHL 16
 #define OP_SHR 17
+#define OP_INC 18
+#define OP_DEC 19
+#define OP_ADD_EQ 20
+#define OP_SUB_EQ 21
+#define OP_MUL_EQ 22
+#define OP_DIV_EQ 23
+#define OP_MOD_EQ 24
+#define OP_AND_EQ 25
+#define OP_OR_EQ 26
+#define OP_XOR_EQ 27
+#define OP_SHL_EQ 28
+#define OP_SHR_EQ 29
 
 #define TY_ARR 16
 #define CODE_VADDR 0x80000000
 #define STR_VADDR 0x81000000
-#define GLOB_VADDR 0x82000000
+#define GDATA_VADDR 0x82000000
+#define BSS_VADDR 0x83000000
 #define LOAD_OFFSET 256
 #define PAGE 4096
 
@@ -52,6 +65,9 @@
 #define MAX_INC 8
 #define MAX_INCLUDED 64
 #define MAX_LOOP 64
+#define MAX_CASE 4096
+#define GDATA_SIZE 262144
+#define INIT_SIZE 262144
 
 /* ---- source text and include stack ---- */
 char src[SRC_SIZE];
@@ -103,7 +119,17 @@ int gv_name[MAX_GV];
 int gv_type[MAX_GV];
 int gv_addr[MAX_GV];
 int gv_count;
-int glob_len;
+int gdata_len;
+int gbss_len;
+char gdata[GDATA_SIZE];
+char ibuf[INIT_SIZE];
+int gv_bytes[MAX_GV];
+int lc_bytes[MAX_LC];
+int case_val[MAX_CASE];
+int case_lbl[MAX_CASE];
+int case_count;
+int cur_default;
+int switch_depth;
 int mc_name[MAX_MC];
 int mc_val[MAX_MC];
 int mc_count;
@@ -133,6 +159,12 @@ void parse_statement();
 void parse_assign();
 void parse_bin_entry_assign();
 void parse_expr();
+int const_value();
+void put_value(char *buf, int pos, int v, int size);
+void gen_prefix_incdec(int op);
+void gen_postfix_incdec(int op);
+void parse_switch();
+void parse_case();
 
 /* ================= diagnostics ================= */
 
@@ -549,14 +581,26 @@ void next() {
     if (c == '!' && d == '=') { cur = cur + 2; tk = OP_NE; return; }
     if (c == '<' && d == '=') { cur = cur + 2; tk = OP_LE; return; }
     if (c == '>' && d == '=') { cur = cur + 2; tk = OP_GE; return; }
+    if (c == '<' && d == '<' && src[cur + 2] == '=') { cur = cur + 3; tk = OP_SHL_EQ; return; }
+    if (c == '>' && d == '>' && src[cur + 2] == '=') { cur = cur + 3; tk = OP_SHR_EQ; return; }
     if (c == '<' && d == '<') { cur = cur + 2; tk = OP_SHL; return; }
     if (c == '>' && d == '>') { cur = cur + 2; tk = OP_SHR; return; }
+    if (c == '+' && d == '+') { cur = cur + 2; tk = OP_INC; return; }
+    if (c == '-' && d == '-') { cur = cur + 2; tk = OP_DEC; return; }
+    if (c == '+' && d == '=') { cur = cur + 2; tk = OP_ADD_EQ; return; }
+    if (c == '-' && d == '=') { cur = cur + 2; tk = OP_SUB_EQ; return; }
+    if (c == '*' && d == '=') { cur = cur + 2; tk = OP_MUL_EQ; return; }
+    if (c == '/' && d == '=') { cur = cur + 2; tk = OP_DIV_EQ; return; }
+    if (c == '%' && d == '=') { cur = cur + 2; tk = OP_MOD_EQ; return; }
+    if (c == '&' && d == '=') { cur = cur + 2; tk = OP_AND_EQ; return; }
+    if (c == '|' && d == '=') { cur = cur + 2; tk = OP_OR_EQ; return; }
+    if (c == '^' && d == '=') { cur = cur + 2; tk = OP_XOR_EQ; return; }
     if (c == '&' && d == '&') { cur = cur + 2; tk = OP_AND; return; }
     if (c == '|' && d == '|') { cur = cur + 2; tk = OP_OR; return; }
     if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '&' || c == '|' ||
         c == '^' || c == '~' || c == '!' || c == '<' || c == '>' || c == '=' || c == '(' ||
         c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ';' || c == ',' ||
-        c == '.') {
+        c == '.' || c == '?' || c == ':') {
         cur = cur + 1;
         tk = c;
         return;
@@ -697,19 +741,35 @@ int ty_is_char(int t) {
     return ty_base(t) == 1 && ty_depth(t) == 0 && !ty_is_arr(t);
 }
 
+/* Loads the object of type t at [eax] into eax. */
+void load_at_eax(int t) {
+    if (ty_is_char(t)) {
+        emit2(0x0F, 0xBE);
+        emit1(0x00);
+    } else {
+        emit2(0x8B, 0x00);
+    }
+}
+
 /* Array decays to a pointer to its element. */
 void rvalue() {
     if (ex_lv) {
         if (ty_is_arr(ex_t)) {
             ex_t = ex_t - TY_ARR + 2;
-        } else if (ty_is_char(ex_t)) {
-            emit2(0x0F, 0xBE);
-            emit1(0x00);
         } else {
-            emit2(0x8B, 0x00);
+            load_at_eax(ex_t);
         }
         ex_lv = 0;
     }
+}
+
+/* Bytes of an object of type t: an array of count elements, or a scalar. */
+int type_bytes(int t, int count) {
+    int one = size_scalar(ty_base(t), ty_depth(t));
+    if (ty_is_arr(t)) {
+        return count * one;
+    }
+    return one;
 }
 
 /* Stores eax into the object at [ecx] of type t. */
@@ -772,13 +832,14 @@ int find_local(int name_off) {
     return -1;
 }
 
-void add_local(int name_off, int t, int off) {
+void add_local(int name_off, int t, int off, int bytes) {
     if (lc_count >= MAX_LC) {
         err("too many local variables");
     }
     lc_name[lc_count] = name_off;
     lc_type[lc_count] = t;
     lc_off[lc_count] = off;
+    lc_bytes[lc_count] = bytes;
     lc_count = lc_count + 1;
 }
 
@@ -806,32 +867,112 @@ int parse_stars() {
 }
 
 /* Declares a global variable whose name has been read. */
+/* Declares a global. With an initializer the bytes go to gdata (a file
+   segment); without one the variable goes to bss, which starts at zero. */
 void declare_global(int base, int stars, int name_off) {
     int t = base + 2 * stars;
-    int size = 4;
-    int cnt;
+    int esize = size_scalar(base, stars);
+    int is_arr = 0;
+    int count = 1;
+    int written = 0;
+    int total;
+    int v;
+    int n;
+    int i;
+    int addr;
+    int has_init = 0;
     if (tk == '[') {
         next();
-        if (tk != TK_NUM) {
-            err("array size must be a number");
+        is_arr = 1;
+        if (tk == TK_NUM) {
+            count = tk_val;
+            next();
+        } else {
+            count = -1;
         }
-        cnt = tk_val;
-        next();
         expect(']');
         t = t + TY_ARR;
-        size = (cnt * size_scalar(base, stars) + 3) / 4 * 4;
     }
     if (tk == '=') {
-        err("global initializers are not supported");
+        next();
+        has_init = 1;
+        if (is_arr && base == 1 && stars == 0 && tk == TK_STR) {
+            /* char array from a string literal: the bytes, with the terminator */
+            n = 0;
+            while (strs[tk_val + n]) {
+                ibuf[n] = strs[tk_val + n];
+                n = n + 1;
+            }
+            ibuf[n] = 0;
+            written = n + 1;
+            next();
+        } else if (is_arr) {
+            expect('{');
+            n = 0;
+            while (tk != '}') {
+                v = const_value();
+                if ((n + 1) * esize > INIT_SIZE) {
+                    err("initializer too large");
+                }
+                put_value(ibuf, n * esize, v, esize);
+                n = n + 1;
+                if (tk == ',') {
+                    next();
+                } else if (tk != '}') {
+                    err("expected ',' or '}' in initializer");
+                }
+            }
+            next();
+            written = n * esize;
+            if (count < 0) {
+                count = n;
+            } else if (n > count) {
+                err("too many initializers");
+            }
+        } else {
+            v = const_value();
+            put_value(ibuf, 0, v, esize);
+            written = esize;
+        }
+        if (is_arr && count < 0) {
+            count = written / esize;
+        }
+        total = count * esize;
+        if (written > total) {
+            err("initializer too long");
+        }
+        for (i = written; i < total; i = i + 1) {
+            ibuf[i] = 0;
+        }
+    } else if (count < 0) {
+        err("array size is missing");
+    }
+    if (is_arr) {
+        total = count * esize;
+    } else {
+        total = esize;
     }
     if (gv_count >= MAX_GV) {
         err("too many global variables");
     }
+    if (has_init) {
+        addr = GDATA_VADDR + gdata_len;
+        for (i = 0; i < total; i = i + 1) {
+            gdata[gdata_len + i] = ibuf[i];
+        }
+        gdata_len = gdata_len + (total + 3) / 4 * 4;
+        if (gdata_len > GDATA_SIZE) {
+            err("initialized data too large");
+        }
+    } else {
+        addr = BSS_VADDR + gbss_len;
+        gbss_len = gbss_len + (total + 3) / 4 * 4;
+    }
     gv_name[gv_count] = name_off;
     gv_type[gv_count] = t;
-    gv_addr[gv_count] = GLOB_VADDR + glob_len;
+    gv_addr[gv_count] = addr;
+    gv_bytes[gv_count] = total;
     gv_count = gv_count + 1;
-    glob_len = glob_len + size;
 }
 
 void parse_global_list(int base, int stars, int name_off) {
@@ -924,7 +1065,7 @@ void parse_function(int base, int stars, int name_off) {
     lc_count = 0;
     frame_used = 0;
     for (i = 0; i < n; i = i + 1) {
-        add_local(pr_name[i], pr_type[i], 8 + 4 * i);
+        add_local(pr_name[i], pr_type[i], 8 + 4 * i, type_bytes(pr_type[i], 1));
     }
     parse_statement();
     emit_xor_eax();
@@ -934,11 +1075,98 @@ void parse_function(int base, int stars, int name_off) {
     lc_count = 0;
 }
 
+/* enum [tag] { NAME [= value], ... }; : each name becomes a numeric macro. */
+void parse_enum() {
+    int v = 0;
+    int neg;
+    int name_off;
+    next();
+    if (tk == TK_ID) {
+        next();
+    }
+    expect('{');
+    while (tk != '}') {
+        if (tk != TK_ID) {
+            err("enumerator name expected");
+        }
+        name_off = tk_val;
+        next();
+        if (tk == '=') {
+            next();
+            neg = 0;
+            if (tk == '-') {
+                neg = 1;
+                next();
+            }
+            if (tk != TK_NUM) {
+                err("enumerator value must be a number");
+            }
+            v = tk_val;
+            if (neg) {
+                v = 0 - v;
+            }
+            next();
+        }
+        if (mc_count >= MAX_MC) {
+            err("too many macros");
+        }
+        mc_name[mc_count] = name_off;
+        mc_val[mc_count] = v;
+        mc_count = mc_count + 1;
+        v = v + 1;
+        if (tk == ',') {
+            next();
+        } else if (tk != '}') {
+            err("expected ',' or '}' in enum");
+        }
+    }
+    next();
+    expect(';');
+}
+
+/* A constant of an initializer: [-]number, or a string (its address). */
+int const_value() {
+    int neg = 0;
+    int v;
+    if (tk == TK_STR) {
+        v = STR_VADDR + tk_val;
+        next();
+        return v;
+    }
+    if (tk == '-') {
+        neg = 1;
+        next();
+    }
+    if (tk != TK_NUM) {
+        err("constant expected in initializer");
+    }
+    v = tk_val;
+    next();
+    if (neg) {
+        v = 0 - v;
+    }
+    return v;
+}
+
+/* Stores the size low-order bytes of v at buf[pos]. */
+void put_value(char *buf, int pos, int v, int size) {
+    buf[pos] = v;
+    if (size == 4) {
+        buf[pos + 1] = v >> 8;
+        buf[pos + 2] = v >> 16;
+        buf[pos + 3] = v >> 24;
+    }
+}
+
 void parse_program() {
     int base;
     int stars;
     int name_off;
     while (tk != TK_EOF) {
+        if (kw("enum")) {
+            parse_enum();
+            continue;
+        }
         base = parse_base();
         stars = parse_stars();
         if (tk != TK_ID) {
@@ -1180,7 +1408,12 @@ void parse_primary() {
 void parse_postfix() {
     int bt;
     parse_primary();
-    while (tk == '[') {
+    while (tk == '[' || tk == OP_INC || tk == OP_DEC) {
+        if (tk == OP_INC || tk == OP_DEC) {
+            gen_postfix_incdec(tk);
+            next();
+            continue;
+        }
         rvalue();
         if (!ty_is_ptr(ex_t)) {
             err("subscript of a non-pointer");
@@ -1203,6 +1436,46 @@ void parse_postfix() {
 
 void parse_unary() {
     int t;
+    int op;
+    int base;
+    int stars;
+    int idx;
+    int size = 0;
+    if (tk == OP_INC || tk == OP_DEC) {
+        op = tk;
+        next();
+        parse_unary();
+        gen_prefix_incdec(op);
+        return;
+    }
+    if (kw("sizeof")) {
+        next();
+        expect('(');
+        if (is_type_kw()) {
+            base = parse_base();
+            stars = parse_stars();
+            size = size_scalar(base, stars);
+        } else if (tk == TK_ID) {
+            idx = find_local(tk_val);
+            if (idx >= 0) {
+                size = lc_bytes[idx];
+            } else {
+                idx = find_global(tk_val);
+                if (idx < 0) {
+                    err("sizeof needs a type or a variable");
+                }
+                size = gv_bytes[idx];
+            }
+            next();
+        } else {
+            err("sizeof needs a type or a variable");
+        }
+        expect(')');
+        emit_mov_eax_imm(size);
+        ex_t = 0;
+        ex_lv = 0;
+        return;
+    }
     if (tk == '-') {
         next();
         parse_unary();
@@ -1331,10 +1604,110 @@ void parse_bin_entry_assign() {
     parse_assign();
 }
 
+/* cond ? a : b, with the value of the chosen branch in eax. */
+void parse_cond() {
+    int lfalse;
+    int lend;
+    parse_bin(1);
+    if (tk != '?') {
+        return;
+    }
+    rvalue();
+    emit_test_eax();
+    lfalse = new_label();
+    lend = new_label();
+    emit_jz(lfalse);
+    next();
+    parse_expr();
+    rvalue();
+    emit_jmp(lend);
+    expect(':');
+    set_label(lfalse);
+    parse_cond();
+    rvalue();
+    set_label(lend);
+    ex_lv = 0;
+}
+
+/* The operator of a compound assignment, or 0 when op is not one. */
+int compound_operator(int op) {
+    if (op == OP_ADD_EQ) return '+';
+    if (op == OP_SUB_EQ) return '-';
+    if (op == OP_MUL_EQ) return '*';
+    if (op == OP_DIV_EQ) return '/';
+    if (op == OP_MOD_EQ) return '%';
+    if (op == OP_AND_EQ) return '&';
+    if (op == OP_OR_EQ) return '|';
+    if (op == OP_XOR_EQ) return '^';
+    if (op == OP_SHL_EQ) return OP_SHL;
+    if (op == OP_SHR_EQ) return OP_SHR;
+    return 0;
+}
+
+/* Size of one step for ++ and --: the element for pointers, 1 otherwise. */
+int step_of(int t) {
+    if (ty_is_ptr(t)) {
+        return ptr_elem_size(t);
+    }
+    return 1;
+}
+
+/* ++x or --x: the new value is left in eax. */
+void gen_prefix_incdec(int op) {
+    int t;
+    if (!ex_lv || ty_is_arr(ex_t)) {
+        err("++ and -- need a variable");
+    }
+    t = ex_t;
+    emit_push_eax();
+    load_at_eax(t);
+    if (op == OP_INC) {
+        emit1(0x05);
+    } else {
+        emit1(0x2D);
+    }
+    emit4(step_of(t));
+    emit_pop_ecx();
+    store_value(t);
+    ex_t = t;
+    ex_lv = 0;
+}
+
+/* x++ or x--: the old value is left in eax, x holds the new one. */
+void gen_postfix_incdec(int op) {
+    int t;
+    if (!ex_lv || ty_is_arr(ex_t)) {
+        err("++ and -- need a variable");
+    }
+    t = ex_t;
+    emit_push_eax();
+    load_at_eax(t);
+    emit_push_eax();
+    if (op == OP_INC) {
+        emit1(0x05);
+    } else {
+        emit1(0x2D);
+    }
+    emit4(step_of(t));
+    emit2(0x8B, 0x4C);
+    emit1(0x24);
+    emit1(4);
+    store_value(t);
+    emit_pop_eax();
+    emit2(0x83, 0xC4);
+    emit1(4);
+    ex_t = t;
+    ex_lv = 0;
+}
+
 void parse_assign() {
     int lt;
-    parse_bin(1);
-    if (tk == '=') {
+    int rt;
+    int op;
+    int bop;
+    parse_cond();
+    op = tk;
+    if (op == '=') {
         if (!ex_lv) {
             err("left side of '=' is not assignable");
         }
@@ -1346,6 +1719,28 @@ void parse_assign() {
         next();
         parse_assign();
         rvalue();
+        emit_pop_ecx();
+        store_value(lt);
+        ex_t = lt;
+        ex_lv = 0;
+        return;
+    }
+    bop = compound_operator(op);
+    if (bop) {
+        if (!ex_lv || ty_is_arr(ex_t)) {
+            err("left side of a compound assignment is not assignable");
+        }
+        lt = ex_t;
+        emit_push_eax();
+        load_at_eax(lt);
+        emit_push_eax();
+        next();
+        parse_assign();
+        rvalue();
+        rt = ex_t;
+        emit_mov_ecx_eax();
+        emit_pop_eax();
+        gen_binop(bop, lt, rt);
         emit_pop_ecx();
         store_value(lt);
         ex_t = lt;
@@ -1379,6 +1774,7 @@ void parse_local_decl() {
         d = stars;
         t = base + 2 * d;
         size = 4;
+        cnt = 1;
         if (tk == '[') {
             next();
             if (tk != TK_NUM) {
@@ -1392,7 +1788,7 @@ void parse_local_decl() {
         }
         frame_used = frame_used + size;
         off = 0 - frame_used;
-        add_local(name_off, t, off);
+        add_local(name_off, t, off, type_bytes(t, cnt));
         if (tk == '=') {
             if (ty_is_arr(t)) {
                 err("array initializers are not supported");
@@ -1542,11 +1938,58 @@ void parse_statement() {
     }
     if (kw("continue")) {
         next();
-        if (loop_depth == 0) {
+        if (loop_depth == 0 || loop_cont[loop_depth - 1] < 0) {
             err("continue outside a loop");
         }
         emit_jmp(loop_cont[loop_depth - 1]);
         expect(';');
+        return;
+    }
+    if (kw("do")) {
+        next();
+        ltop = new_label();
+        lend = new_label();
+        lstep = new_label();
+        set_label(ltop);
+        loop_brk[loop_depth] = lend;
+        loop_cont[loop_depth] = lstep;
+        loop_depth = loop_depth + 1;
+        parse_statement();
+        loop_depth = loop_depth - 1;
+        set_label(lstep);
+        if (!kw("while")) {
+            err("expected 'while' after the body of do");
+        }
+        next();
+        expect('(');
+        parse_expr();
+        rvalue();
+        expect(')');
+        expect(';');
+        emit_test_eax();
+        emit_jnz(ltop);
+        set_label(lend);
+        return;
+    }
+    if (kw("switch")) {
+        parse_switch();
+        return;
+    }
+    if (kw("case")) {
+        parse_case();
+        return;
+    }
+    if (kw("default")) {
+        next();
+        expect(':');
+        if (switch_depth == 0) {
+            err("default outside a switch");
+        }
+        if (cur_default >= 0) {
+            err("two default labels in one switch");
+        }
+        cur_default = new_label();
+        set_label(cur_default);
         return;
     }
     if (is_type_kw()) {
@@ -1555,6 +1998,91 @@ void parse_statement() {
     }
     parse_expr();
     expect(';');
+}
+
+/* switch (e) statement. The value stays on the stack during the body; the
+   dispatch code after the body compares it with every case label. */
+void parse_switch() {
+    int ldispatch;
+    int lend;
+    int base;
+    int saved_default;
+    int k;
+    next();
+    expect('(');
+    parse_expr();
+    rvalue();
+    expect(')');
+    emit_push_eax();
+    ldispatch = new_label();
+    lend = new_label();
+    emit_jmp(ldispatch);
+    base = case_count;
+    saved_default = cur_default;
+    cur_default = -1;
+    loop_brk[loop_depth] = lend;
+    if (loop_depth > 0) {
+        loop_cont[loop_depth] = loop_cont[loop_depth - 1];
+    } else {
+        loop_cont[loop_depth] = -1;
+    }
+    loop_depth = loop_depth + 1;
+    switch_depth = switch_depth + 1;
+    parse_statement();
+    switch_depth = switch_depth - 1;
+    loop_depth = loop_depth - 1;
+    emit_jmp(lend);
+    set_label(ldispatch);
+    emit2(0x8B, 0x04);
+    emit1(0x24);
+    for (k = base; k < case_count; k = k + 1) {
+        emit1(0x3D);
+        emit4(case_val[k]);
+        emit2(0x0F, 0x84);
+        fix_rel(case_lbl[k]);
+    }
+    if (cur_default >= 0) {
+        emit_jmp(cur_default);
+    } else {
+        emit_jmp(lend);
+    }
+    set_label(lend);
+    emit2(0x83, 0xC4);
+    emit1(4);
+    case_count = base;
+    cur_default = saved_default;
+}
+
+/* case N: a label of the innermost switch, with N a number or a character. */
+void parse_case() {
+    int v;
+    int neg = 0;
+    int l;
+    if (switch_depth == 0) {
+        err("case outside a switch");
+    }
+    next();
+    if (tk == '-') {
+        neg = 1;
+        next();
+    }
+    if (tk != TK_NUM) {
+        err("case value must be a constant number");
+    }
+    v = tk_val;
+    if (neg) {
+        v = 0 - v;
+    }
+    next();
+    expect(':');
+    if (case_count >= MAX_CASE) {
+        err("too many case labels");
+    }
+    l = new_label();
+    set_label(l);
+    case_val[case_count] = v;
+    case_lbl[case_count] = l;
+    case_count = case_count + 1;
 }
 
 /* ================= output ================= */
@@ -1600,6 +2128,7 @@ void write_output() {
     int target;
     int code_total;
     int str_off;
+    int gdata_off;
     int total;
     int main_fn;
     char *out;
@@ -1618,7 +2147,8 @@ void write_output() {
     }
     code_total = code_len;
     str_off = (LOAD_OFFSET + code_total + PAGE - 1) / PAGE * PAGE;
-    total = str_off + strs_len;
+    gdata_off = (str_off + strs_len + PAGE - 1) / PAGE * PAGE;
+    total = gdata_off + gdata_len;
     if (total > OUT_SIZE) {
         err("program too large");
     }
@@ -1639,18 +2169,22 @@ void write_output() {
     put32(out, 36, 0);
     put16(out, 40, 52);
     put16(out, 42, 32);
-    put16(out, 44, 3);
+    put16(out, 44, 4);
     put16(out, 46, 40);
     put16(out, 48, 0);
     put16(out, 50, 0);
     put_phdr(out, 52, 0, CODE_VADDR, LOAD_OFFSET + code_total, LOAD_OFFSET + code_total, 5);
     put_phdr(out, 84, str_off, STR_VADDR, strs_len, strs_len, 4);
-    put_phdr(out, 116, 0, GLOB_VADDR, 0, glob_len, 6);
+    put_phdr(out, 116, gdata_off, GDATA_VADDR, gdata_len, gdata_len, 6);
+    put_phdr(out, 148, 0, BSS_VADDR, 0, gbss_len, 6);
     for (i = 0; i < code_total; i = i + 1) {
         out[LOAD_OFFSET + i] = code[i];
     }
     for (i = 0; i < strs_len; i = i + 1) {
         out[str_off + i] = strs[i];
+    }
+    for (i = 0; i < gdata_len; i = i + 1) {
+        out[gdata_off + i] = gdata[i];
     }
     if (write_file(out_path, out, total) < 0) {
         put_str(2, "cc: cannot write ");

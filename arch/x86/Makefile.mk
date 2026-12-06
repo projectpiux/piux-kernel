@@ -295,6 +295,8 @@ install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES) $(FILEMANAGER_IC
 	debugfs -w -R "write user/cc/examples/stdio_test.c /usr/share/cc/stdio_test.c" $(DISK)
 	debugfs -w -R "rm /usr/share/cc/printf_test.c" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write user/cc/examples/printf_test.c /usr/share/cc/printf_test.c" $(DISK)
+	debugfs -w -R "rm /usr/share/cc/features_test.c" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/cc/examples/features_test.c /usr/share/cc/features_test.c" $(DISK)
 	debugfs -w -R "mkdir /sbin" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "rm /sbin/init.elf" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write $(ARCH_BUILD)/init/init.elf /sbin/init.elf" $(DISK)

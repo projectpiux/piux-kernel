@@ -17,14 +17,20 @@ Supported:
 
 - types `int`, `char`, `void` (an `int` for functions), pointers to any depth;
 - fixed-size arrays of `int` or `char` (local or global), `[]` parameters;
-- global variables without initializers (they start at zero);
+- global variables, with an optional initializer: numbers, characters, string
+  literals (as pointers), and brace lists for arrays; `char name[] = "text"`;
+  without an initializer they start at zero;
 - local variables, with an optional initializer for scalars;
+- `enum [tag] { A, B = 5, C };` at file level: each name is a numeric constant;
+- `sizeof(type)` and `sizeof(variable)`;
 - functions with parameters, prototypes (`int f(int a);`), `(void)` parameter lists;
-- statements: blocks, expression statements, `if`/`else`, `while`, `for`,
-  `break`, `continue`, `return`;
-- expressions: assignment `=`, `||`, `&&`, `|`, `^`, `&`, `==`, `!=`, `<`, `>`,
-  `<=`, `>=`, `<<`, `>>`, `+`, `-`, `*`, `/`, `%`, unary `-`, `!`, `~`, `*`, `&`,
-  `[]`, calls, parentheses; pointer arithmetic with `+` and `-`;
+- statements: blocks, expression statements, `if`/`else`, `while`, `do`/`while`,
+  `for`, `switch` with `case` and `default`, `break`, `continue`, `return`;
+- expressions: assignment `=`, the compound assignments `+= -= *= /= %= &= |=
+  ^= <<= >>=`, the conditional `?:`, `||`, `&&`, `|`, `^`, `&`, `==`, `!=`, `<`,
+  `>`, `<=`, `>=`, `<<`, `>>`, `+`, `-`, `*`, `/`, `%`, unary `-`, `!`, `~`,
+  `*`, `&`, prefix and postfix `++` and `--`, `[]`, calls, parentheses; pointer
+  arithmetic with `+`, `-` and the compound forms;
 - literals: decimal and `0x` hexadecimal numbers, character literals, string
   literals with the escapes `\n \t \r \0 \\ \' \"`;
 - `#include "file"`: looked up as given, then in `/usr/include/`;
@@ -34,10 +40,12 @@ Supported:
 - `__syscall(n, a, b, c)`: an intrinsic that executes `int 0x80` with EAX = n,
   EBX = a, ECX = b, EDX = c and returns EAX.
 
-Not supported (yet): `struct`, `union`, `typedef`, `enum`, `switch`, `float`,
-`sizeof`, `++`, `--`, `+=` and the other compound assignments, `?:`, `do`,
-global initializers, local array initializers, function pointers, pointer
-difference, and macros with arguments. Argument types are not checked: an
+`switch` cases take a number or a character, optionally negative.
+
+Not supported (yet): `struct`, `union`, `typedef`, `float`, local array
+initializers, `sizeof` of an expression (only of a type or a variable),
+`enum` inside functions, function pointers, pointer difference, and macros with
+arguments. Argument types are not checked: an
 `int` may be passed where a pointer is expected.
 
 Calling convention (cdecl): the caller pushes the arguments in a block, the
