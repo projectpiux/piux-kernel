@@ -9,6 +9,18 @@ static int fs_initialized;
 static uint8_t block_buffer[EXT2_MAX_BLOCK_SIZE];
 static uint8_t inode_buffer[EXT2_MAX_BLOCK_SIZE];
 
+/* 2-slot LRU block cache.  The alternating access pattern while reading a
+   large file (indirect-table block, data block, indirect-table block, …)
+   always gets a cache hit on the indirect-table block with 2 slots.
+   cache_mru is the index of the most-recently-used slot (0 or 1). */
+#define BLOCK_CACHE_SLOTS 3
+static struct {
+    uint32_t block_num;
+    uint8_t  data[EXT2_MAX_BLOCK_SIZE];
+} block_cache[BLOCK_CACHE_SLOTS];
+static int block_cache_ready;
+static int cache_mru;
+
 static uint32_t min_u32(uint32_t a, uint32_t b) { return a < b ? a : b; }
 
 static int name_length(const char *name) {
@@ -126,18 +138,56 @@ int ext2_read_block(uint32_t block_num, uint8_t *buffer) {
     uint32_t sector;
     uint32_t sectors;
     if (!fs_initialized || block_num >= fs.superblock.blocks_count) return -1;
-    sector = block_num * (fs.block_size / 512);
-    sectors = fs.block_size / 512;
-    return ata_read_sectors(sector, sectors, buffer);
+
+    if (!block_cache_ready) {
+        block_cache[0].block_num = (uint32_t)-1;
+        block_cache[1].block_num = (uint32_t)-1;
+        block_cache_ready = 1;
+        cache_mru = 0;
+    }
+
+    /* LRU lookup: check MRU slot then LRU slot.
+       Promotion is O(1): just flip the index, no data copy. */
+    if (block_cache[cache_mru].block_num == block_num) {
+        memcpy_safe(buffer, block_cache[cache_mru].data, fs.block_size);
+        return 0;
+    }
+    {
+        int lru = 1 - cache_mru;
+        if (block_cache[lru].block_num == block_num) {
+            cache_mru = lru;  /* promote: flip MRU index */
+            memcpy_safe(buffer, block_cache[cache_mru].data, fs.block_size);
+            return 0;
+        }
+        /* Cache miss: read from disk into the LRU slot, make it MRU. */
+        sector  = block_num * (fs.block_size / 512);
+        sectors = fs.block_size / 512;
+        if (ata_read_sectors(sector, sectors, buffer) < 0) return -1;
+        block_cache[lru].block_num = block_num;
+        memcpy_safe(block_cache[lru].data, buffer, fs.block_size);
+        cache_mru = lru;
+    }
+    return 0;
 }
 
 int ext2_write_block(uint32_t block_num, uint8_t *buffer) {
     uint32_t sector;
     uint32_t sectors;
+    int i;
     if (!fs_initialized || block_num >= fs.superblock.blocks_count) return -1;
-    sector = block_num * (fs.block_size / 512);
+    sector  = block_num * (fs.block_size / 512);
     sectors = fs.block_size / 512;
-    return ata_write_sectors(sector, sectors, buffer);
+    if (ata_write_sectors(sector, sectors, buffer) < 0) return -1;
+    /* Keep cache coherent: update entry if present. */
+    if (block_cache_ready) {
+        for (i = 0; i < BLOCK_CACHE_SLOTS; i++) {
+            if (block_cache[i].block_num == block_num) {
+                memcpy_safe(block_cache[i].data, buffer, fs.block_size);
+                break;
+            }
+        }
+    }
+    return 0;
 }
 
 int ext2_read_inode(uint32_t inode_num, ext2_inode_t *inode) {

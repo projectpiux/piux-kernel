@@ -25,4 +25,12 @@ int desktop_run(void);
    0 when the window shows the file, -1 otherwise. */
 int desktop_open_builtin(const app_definition_t *application, const char *path);
 
+/* Sets the background to the PPM file path ("" for the gradient), saves the
+   choice in the user's configuration and redraws the desktop. Returns 0, or -1
+   when the file cannot be loaded (the previous background stays). */
+int desktop_set_wallpaper(const char *path);
+
+/* Path of the background in use, "" when the gradient is drawn. */
+const char *desktop_wallpaper_path(void);
+
 #endif

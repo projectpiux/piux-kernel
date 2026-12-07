@@ -13,7 +13,7 @@ the loadable modules, init, the installer and the userspace tools.
 |------|----------|-------|
 | System-wide configuration (`$XDG_CONFIG_DIRS`, default `/etc/xdg`) | `/etc/xdg/piux/` | `keyboard.conf`, `system.conf`, `disk.conf`, `sudoers`, `init.conf`, `display`, `display.new` |
 | System state and accounts | `/var/lib/piux/` | `passwd`, `users`, `sudo-user`, `installed`, `first-boot` |
-| Per-user configuration (`$XDG_CONFIG_HOME`, default `~/.config`) | `~/.config/piux/` | `keyboard.conf` (overrides the system layout after login) |
+| Per-user configuration (`$XDG_CONFIG_HOME`, default `~/.config`) | `~/.config/piux/` | `keyboard.conf` (overrides the system layout after login), `wallpaper.conf` (path of the desktop background, or `none`) |
 | Per-user cache (`$XDG_CACHE_HOME`, default `~/.cache`) | `~/.cache/piux/` | `http_fetch.txt` (temporary body of `net fetch` and `net search`) |
 | Per-user data and state (`$XDG_DATA_HOME`, `$XDG_STATE_HOME`) | `~/.local/share`, `~/.local/state` | created by the installer, reserved for programs |
 | Per-user runtime (`$XDG_RUNTIME_DIR`) | `/run/user/<uid>` | created at login |

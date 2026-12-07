@@ -4,13 +4,15 @@
 #include "../apps/about/about.h"
 #include "../apps/filemanager/filemanager.h"
 #include "../apps/notepad/notepad.h"
+#include "../apps/wallpaper/wallpaper.h"
 
 static const app_definition_t *const applications[] = {
     &terminal_application,
     &systeminfo_application,
     &about_application,
     &filemanager_application,
-    &notepad_application
+    &notepad_application,
+    &wallpaper_application
 };
 
 const app_definition_t *app_registry_find(const char *identifier) {

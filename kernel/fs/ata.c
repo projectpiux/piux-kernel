@@ -39,14 +39,16 @@ int ata_read_sectors(uint32_t lba, uint32_t count, uint8_t *buffer) {
     outb(ATA_PRIMARY_IO + ATA_REG_COMMAND, ATA_CMD_READ_PIO);
 
     for (uint32_t i = 0; i < count; i++) {
+        uint8_t *dest = buffer + i * 512;
+        int words = 256;
+        uint16_t port = ATA_PRIMARY_IO + ATA_REG_DATA;
         if (ata_wait_drq() < 0) return -1;
-
-        for (int j = 0; j < 256; j++) {
-            uint16_t data = inw(ATA_PRIMARY_IO + ATA_REG_DATA);
-            buffer[i * 512 + j * 2] = data & 0xFF;
-            buffer[i * 512 + j * 2 + 1] = (data >> 8) & 0xFF;
-        }
-
+        /* rep insw lets QEMU (and real hardware) transfer a full sector in one
+           batch instead of issuing 256 separate I/O-port reads. */
+        asm volatile("cld; rep insw"
+                     : "+D"(dest), "+c"(words)
+                     : "d"(port)
+                     : "memory");
         if (ata_wait_bsy() < 0) return -1;
     }
     return 0;
@@ -65,13 +67,14 @@ int ata_write_sectors(uint32_t lba, uint32_t count, uint8_t *buffer) {
     outb(ATA_PRIMARY_IO + ATA_REG_COMMAND, ATA_CMD_WRITE_PIO);
 
     for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *src = buffer + i * 512;
+        int words = 256;
+        uint16_t port = ATA_PRIMARY_IO + ATA_REG_DATA;
         if (ata_wait_drq() < 0) return -1;
-
-        for (int j = 0; j < 256; j++) {
-            uint16_t data = (buffer[i * 512 + j * 2 + 1] << 8) | buffer[i * 512 + j * 2];
-            outw(ATA_PRIMARY_IO + ATA_REG_DATA, data);
-        }
-
+        asm volatile("cld; rep outsw"
+                     : "+S"(src), "+c"(words)
+                     : "d"(port)
+                     : "memory");
         if (ata_wait_bsy() < 0) return -1;
     }
 

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Wallpaper
+Comment=Choose the desktop background
+X-Piux-Builtin=wallpaper
+Icon=wallpaper
+Terminal=false

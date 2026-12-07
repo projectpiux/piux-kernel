@@ -6,6 +6,7 @@
 #include "launcher.h"
 #include "../apps/terminal/terminal.h"
 #include "taskbar.h"
+#include "wallpaper.h"
 #include "keyboard.h"
 #include "mouse.h"
 #include "video.h"
@@ -170,13 +171,16 @@ static void draw_wallpaper_region(int x, int y, int width, int height) {
     if (bottom > desktop_height) bottom = desktop_height;
     if (right <= x || bottom <= y) return;
 
-    for (int row = y; row < bottom; row += 4) {
-        int band_bottom = row + 4;
-        if (band_bottom > bottom) band_bottom = bottom;
-        uint32_t color = row < desktop_height / 2 ? 0x0C1C30u : 0x101828u;
-        if (row >= desktop_height / 2 - 24 && row < desktop_height / 2)
-            color = 0x14243C;  
-        pixel_fill_rect(x, row, right - x, band_bottom - row, color);
+    /* The background image, when one is set; the gradient otherwise. */
+    if (wallpaper_draw(x, y, right - x, bottom - y) < 0) {
+        for (int row = y; row < bottom; row += 4) {
+            int band_bottom = row + 4;
+            if (band_bottom > bottom) band_bottom = bottom;
+            uint32_t color = row < desktop_height / 2 ? 0x0C1C30u : 0x101828u;
+            if (row >= desktop_height / 2 - 24 && row < desktop_height / 2)
+                color = 0x14243C;
+            pixel_fill_rect(x, row, right - x, band_bottom - row, color);
+        }
     }
 
     if (x == 0 && y == 0 && width == video_pixel_width && height >= desktop_height) {
@@ -185,6 +189,20 @@ static void draw_wallpaper_region(int x, int y, int width, int height) {
             pixel_draw_text(16, 34, wallpaper_hint, 0x607890u);
         }
     }
+}
+
+/* Set by desktop_set_wallpaper; the main loop then redraws the whole screen. */
+static int wallpaper_changed;
+
+int desktop_set_wallpaper(const char *path) {
+    int result = wallpaper_change(path ? path : "");
+    wallpaper_changed = 1;
+    if (result == 0) wallpaper_save_config(wallpaper_path());
+    return result;
+}
+
+const char *desktop_wallpaper_path(void) {
+    return wallpaper_path();
 }
 
 static void draw_window(int index) {
@@ -772,12 +790,18 @@ int desktop_run(void) {
         syscall_display_info_t info;
         known_mode_generation = user_display_query(&info) == 0 ? info.mode_generation : 0;
     }
+    wallpaper_load_config();
     desktop_active = 1;
     draw_desktop();
     while (desktop_active) {
         int redraw = 0;
         int activity = follow_display_mode(&redraw);
         activity |= pump_mouse(&redraw);
+        if (wallpaper_changed) {
+            wallpaper_changed = 0;
+            redraw |= REDRAW_FULL;
+            activity = 1;
+        }
         for (int drained = 0; drained < DESKTOP_KEY_DRAIN_LIMIT && desktop_active; drained++) {
             int key = keyboard_try_read_char();
             if (key < 0) break;

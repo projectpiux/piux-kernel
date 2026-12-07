@@ -2,6 +2,7 @@
 #include "filemanager.h"
 #include "../terminal/terminal.h"
 #include "../../lib/api.h"
+#include "../../lib/png.h"
 #include "../../../kernel/fs/vfs.h"
 #include "../../lib/mime.h"
 #include "../../desktop/desktop.h"
@@ -19,8 +20,9 @@
  *
  * Creating, renaming and deleting happen in a bottom bar that becomes a text
  * field (Enter confirms, Esc cancels). Every path is absolute, so the working
- * directory of the Terminal never matters here. Icons are 32x32 RGBA files
- * in /usr/share/icons/filemanager, generated from the PNG sources at build time.
+ * directory of the Terminal never matters here. Icons are 32×32 PNG files
+ * in /usr/share/icons/filemanager, pre-scaled at build time and decoded at
+ * runtime by the PNG decoder.
  */
 
 #define FM_PATH_LIMIT     256
@@ -35,8 +37,10 @@
 
 #define FM_ICON_SIZE  32
 #define FM_ICON_BYTES (FM_ICON_SIZE * FM_ICON_SIZE * 4)
-#define FM_ICON_FOLDER "/usr/share/icons/filemanager/folder.rgba"
-#define FM_ICON_FILE   "/usr/share/icons/filemanager/file.rgba"
+#define FM_ICON_FOLDER "/usr/share/icons/filemanager/folder.png"
+#define FM_ICON_FILE   "/usr/share/icons/filemanager/file.png"
+#define FM_ICON_PNG_MAX  8192
+#define FM_ICON_HEAP_SIZE (128 * 1024)
 
 #define FM_CELL_WIDTH   112
 #define FM_CELL_HEIGHT  84
@@ -125,6 +129,7 @@ static uint8_t icon_file[FM_ICON_BYTES];
 static int icons_attempted;
 static int icon_folder_ready;
 static int icon_file_ready;
+static uint8_t icon_heap[FM_ICON_HEAP_SIZE];
 /* Shared by all windows: deletion runs to completion inside one event. */
 static char delete_listing[FM_DELETE_DEPTH][FM_LISTING_LIMIT];
 
@@ -895,23 +900,38 @@ static void draw_status(const fm_state_t *state, const app_rect_t *content) {
 /* ---- application hooks ---- */
 
 static void load_icon_once(void) {
+    uint8_t png_buf[FM_ICON_PNG_MAX];
+
     if (icons_attempted) return;
     icons_attempted = 1;
+
     for (int pass = 0; pass < 2; pass++) {
         const char *path = pass == 0 ? FM_ICON_FOLDER : FM_ICON_FILE;
-        uint8_t *buffer = pass == 0 ? icon_folder : icon_file;
+        uint8_t *dest = pass == 0 ? icon_folder : icon_file;
         int total = 0;
+        int w = 0, h = 0;
+        uint8_t *decoded;
+
         int fd = user_open(path, VFS_O_READ);
         if (fd >= 0) {
-            while (total < FM_ICON_BYTES) {
-                int count = user_read(fd, buffer + total, FM_ICON_BYTES - total);
+            while (total < FM_ICON_PNG_MAX) {
+                int count = user_read(fd, png_buf + total, FM_ICON_PNG_MAX - total);
                 if (count <= 0) break;
                 total += count;
             }
             user_close(fd);
         }
-        if (pass == 0) icon_folder_ready = total == FM_ICON_BYTES;
-        else icon_file_ready = total == FM_ICON_BYTES;
+        if (total == 0) continue;
+
+        png_heap_set(icon_heap, FM_ICON_HEAP_SIZE);
+        decoded = png_decode(png_buf, total, &w, &h, 4);
+        if (!decoded || w != FM_ICON_SIZE || h != FM_ICON_SIZE) continue;
+
+        /* Copy the RGBA pixels into the destination array. */
+        for (int i = 0; i < FM_ICON_BYTES; i++) dest[i] = decoded[i];
+
+        if (pass == 0) icon_folder_ready = 1;
+        else icon_file_ready = 1;
     }
 }
 

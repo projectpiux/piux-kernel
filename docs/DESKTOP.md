@@ -36,7 +36,7 @@ Terminal=false
 | `Terminal` | `true`: the command is typed into a terminal window and runs there. `false` (default): the program starts detached, without a window. |
 | `Hidden`, `NoDisplay` | `true` hides the entry. |
 | `Icon` | Read but not drawn yet: icons are planned for later. |
-| `X-Piux-Builtin` | Piux extension: opens a built-in window instead of running a program. Known values: `terminal`, `systeminfo`, `about`, `filemanager`, `notepad`. A built-in window that has an open-path hook can also receive a file from the File Manager. |
+| `X-Piux-Builtin` | Piux extension: opens a built-in window instead of running a program. Known values: `terminal`, `systeminfo`, `about`, `filemanager`, `notepad`, `wallpaper`. A built-in window that has an open-path hook can also receive a file from the File Manager. |
 
 Localized keys (`Name[it]`) and `Desktop Action` groups are not read yet.
 Only the `[Desktop Entry]` group is used.

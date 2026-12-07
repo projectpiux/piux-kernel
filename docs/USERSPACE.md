@@ -115,6 +115,21 @@ from `mimeapps.list` (`text/plain` names `texteditor.desktop`, the Notepad).
 Files of a type with no default are printed in the Terminal with `cat`. Every
 path it uses is absolute. `/proc` and `/dev` are read-only.
 
+## Wallpaper
+
+`user/apps/wallpaper/` is a built-in window (`X-Piux-Builtin=wallpaper`, in
+`share/applications/wallpaper.desktop`). It lists the backgrounds in
+`/usr/share/backgrounds/piux/`; Up/Down select, Enter or a click sets one.
+The choice is saved in `$XDG_CONFIG_HOME/piux/wallpaper.conf` and loaded when
+the desktop starts.
+
+PNG decoding is built into the desktop with `stb_image` (single-header, PNG
+only, freestanding bump-allocator backend). PNG files from
+`user/desktop/images/` are installed directly in `/usr/share/backgrounds/piux/`
+and listed by the Wallpaper window. The image is scaled to cover the screen
+(the longer side is cropped), and it must fit in 1920×1080. Without a
+background the desktop draws its gradient.
+
 ## Notepad
 
 `user/apps/notepad/` is a built-in window (`X-Piux-Builtin=notepad`, in
@@ -128,10 +143,9 @@ a file in place.
 
 The kernel calls it relies on are `SYS_UNLINK` (35), `SYS_RMDIR` (36) and
 `SYS_RENAME` (37), wrapped as `user_unlink`, `user_rmdir` and `user_rename`.
-Folders can be renamed only inside their own folder. The icons are generated
-from `user/images/filemanager/*.png` as 32x32 RGBA files and installed, both
-PNG and RGBA, in `/usr/share/icons/filemanager/`. Without them the app draws
-plain shapes instead.
+Folders can be renamed only inside their own folder. The icons are generated from `user/images/filemanager/*.png` as 32×32 PNG32
+(RGBA) files and installed in `/usr/share/icons/filemanager/`. Without them
+the app draws plain shapes instead.
 
 ## Coreutils
 
