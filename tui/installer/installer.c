@@ -391,13 +391,24 @@ static int create_system_tree(void) {
                 "X-Piux-Builtin=notepad\n"
                 "Icon=notepad\n"
                 "Terminal=false\n")) < 0) return -1;
+    if (report_step("/usr/share/applications/imageviewer.desktop",
+            write_config("/usr/share/applications/imageviewer.desktop",
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Version=1.0\n"
+                "Name=Image Viewer\n"
+                "Comment=View PNG images\n"
+                "X-Piux-Builtin=imageviewer\n"
+                "Icon=imageviewer\n"
+                "Terminal=false\n")) < 0) return -1;
     /* Same content as user/apps/mimeapps.list (copied by the Makefile): the
        default programs that the File Manager uses for double clicks. */
     if (report_step("/etc/xdg/mimeapps.list",
             write_config("/etc/xdg/mimeapps.list",
                 "[Default Applications]\n"
                 "inode/directory=filemanager.desktop\n"
-                "text/plain=texteditor.desktop;\n")) < 0) return -1;
+                "text/plain=texteditor.desktop;\n"
+                "image/png=imageviewer.desktop;\n")) < 0) return -1;
     if (report_step("/etc/fstab",
             write_new_file("/etc/fstab", "/dev/hda / ext2 defaults 0 1\n")) < 0) return -1;
     return 0;

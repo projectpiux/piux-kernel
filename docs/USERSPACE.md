@@ -130,6 +130,15 @@ and listed by the Wallpaper window. The image is scaled to cover the screen
 (the longer side is cropped), and it must fit in 1920×1080. Without a
 background the desktop draws its gradient.
 
+## Image Viewer
+
+`user/apps/imageviewer/` is a built-in window (`X-Piux-Builtin=imageviewer`, in
+`share/applications/imageviewer.desktop`). `mimeapps.list` names it for
+`image/png`, so double-clicking a PNG in the File Manager opens it. The image
+is decoded with the same PNG decoder as the wallpaper (up to 1920×1080, file
+up to 2 MB) and scaled to fit the window. Left/Right (or a click on the left or
+right half) show the previous/next PNG in the same folder.
+
 ## Notepad
 
 `user/apps/notepad/` is a built-in window (`X-Piux-Builtin=notepad`, in
