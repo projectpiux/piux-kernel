@@ -40,6 +40,11 @@ CFLAGS   := $(ARCH_CFLAGS) -std=gnu11 -ffreestanding -fno-pic -fno-pie \
             -fno-stack-protector -nostdlib -Wall -Wextra \
             -Werror=implicit-function-declaration -O2 \
             -fno-asynchronous-unwind-tables -fno-unwind-tables
+# `make MEMTEST=1` builds a kernel that runs the memory manager self-test at
+# boot (kernel/core/memory_test.c) and logs the results on the serial port.
+ifeq ($(MEMTEST),1)
+CFLAGS   += -DPIUX_MEMTEST
+endif
 ASFLAGS  := $(ARCH_ASFLAGS)
 LDFLAGS  := -T $(ARCH_DIR)/linker/kernel.ld -m $(ARCH_LD_TARGET) -nostdlib
 

@@ -1088,7 +1088,7 @@ void kernel_main(uint32_t magic, uint32_t addr) {
     vga_update_cursor();
     vga_log_info("clear done");
 
-    memory_init(system_memory_upper_kb);
+    memory_init(magic, addr);
     vga_log_info("memory init done");
     gdt_init();
     ramfs_init();
@@ -1104,6 +1104,9 @@ void kernel_main(uint32_t magic, uint32_t addr) {
     syscall_init();
     timer_init(100);
     load_kernel_modules();
+#ifdef PIUX_MEMTEST
+    memory_selftest();
+#endif
 
     if (!first_boot_menu()) {
         vga_puts("Welcome to Piux!\n");

@@ -176,7 +176,8 @@ static uint8_t *module_arena;
 static uint32_t module_arena_used;
 
 void module_init(void) {
-    module_arena = (uint8_t *)kmalloc(MODULE_ARENA_MAX);
+    /* Page aligned, as the bump heap used to return it. */
+    module_arena = (uint8_t *)kmalloc_aligned(MODULE_ARENA_MAX, PAGE_SIZE);
     module_arena_used = 0;
     ksym_count = 0;
     for (int index = 0; index < MODULE_MAX; index++) {

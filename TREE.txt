@@ -34,6 +34,7 @@
 │   ├── ARCH.md
 │   ├── EXAMPLE-C-EXECUTABLE.md
 │   ├── INIT.md
+│   ├── MEMORY.md
 │   ├── MODULES.md
 │   ├── USERSPACE.md
 │   ├── DESKTOP.md
@@ -58,6 +59,7 @@
 │   │   ├── gdt.c
 │   │   ├── gdt_flush.asm
 │   │   ├── gdt.h
+│   │   ├── heap.c
 │   │   ├── idt.c
 │   │   ├── interrupt_entry.asm
 │   │   ├── io.h
@@ -68,6 +70,8 @@
 │   │   ├── ksym.h
 │   │   ├── memory.c
 │   │   ├── memory.h
+│   │   ├── memory_internal.h
+│   │   ├── memory_test.c
 │   │   ├── mod_command.c
 │   │   ├── module.c
 │   │   ├── module.h

@@ -105,7 +105,7 @@ static void systeminfo_render(app_context_t *context) {
     row = ROW();
     if (row >= 0) {
         line[0] = '\0';
-        append_text(line, sizeof(line), "Kernel footprint estimate: ");
+        append_text(line, sizeof(line), "Memory used: ");
         if (system_info.memory_used_kb) append_number(line, sizeof(line), (int)system_info.memory_used_kb);
         else append_text(line, sizeof(line), "unavailable");
         append_text(line, sizeof(line), " KB");
@@ -114,7 +114,7 @@ static void systeminfo_render(app_context_t *context) {
     row = ROW();
     if (row >= 0) {
         line[0] = '\0';
-        append_text(line, sizeof(line), "Memory free estimate: ");
+        append_text(line, sizeof(line), "Memory free: ");
         if (system_info.memory_total_kb) append_number(line, sizeof(line), (int)system_info.memory_free_kb);
         else append_text(line, sizeof(line), "unavailable");
         append_text(line, sizeof(line), " KB");

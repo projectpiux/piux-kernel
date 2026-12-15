@@ -48,13 +48,13 @@ void cmd_top(const char *param, vga_puts_t puts, vga_putc_t putc) {
     puts("  Total:     ");
     if (system_memory_total_kb) print_megabytes(system_memory_total_kb, putc);
     else puts("unavailable");
-    puts("\n  Kernel:    ");
+    puts("\n  Used:      ");
     if (system_memory_used_kb) print_megabytes(system_memory_used_kb, putc);
     else puts("unavailable");
     puts("\n  Free:      ");
     if (system_memory_total_kb) print_megabytes(system_memory_free_kb, putc);
     else puts("unavailable");
-    puts("\n  Note:      free RAM is total memory minus the kernel image.\n\n");
+    puts("\n  Note:      used RAM counts the kernel, its heap and every process.\n\n");
     puts("DISK\n");
     if (!ext2_is_mounted()) {
         puts("  ext2 disk: not mounted\n");

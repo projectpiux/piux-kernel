@@ -297,7 +297,7 @@ static int write_meminfo(void *file) {
     text_put_u32(&text, system_memory_total_kb);
     text_puts(&text, " kB\nMemFree:        ");
     text_put_u32(&text, system_memory_free_kb);
-    text_puts(&text, " kB\nKernelText:     ");
+    text_puts(&text, " kB\nMemUsed:        ");
     text_put_u32(&text, system_memory_used_kb);
     text_puts(&text, " kB\nLowTotal:       ");
     text_put_u32(&text, system_memory_lower_kb);
