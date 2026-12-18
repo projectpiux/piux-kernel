@@ -17,6 +17,9 @@ extern int video_pixel_width;
 extern int video_pixel_height;
 
 void video_init(uint32_t magic, uint32_t multiboot_address);
+/* Gives the screen its back buffer. The video starts before the memory manager,
+   so that errors are visible, and draws straight to the screen until then. */
+void video_backbuffer_init(void);
 void video_clear(void);
 void video_scroll(void);
 void video_put_cell(int column, int row, char character, uint8_t color);

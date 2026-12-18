@@ -24,6 +24,7 @@ uint32_t job_start(int owner_pid, uint32_t flags);
 void job_set_root(uint32_t token, int root_pid);
 void job_cancel(uint32_t token);
 void job_release_owned_by(int owner_pid);
+void job_append(uint32_t token, const char *text);
 int job_write_from_process(const char *data, uint32_t size);
 int job_poll(uint32_t token, int owner_pid, char *buffer, uint32_t capacity,
              int *exited, int *exit_status, uint32_t *flags);

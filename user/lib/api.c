@@ -126,6 +126,38 @@ int user_setenv(const char *name, const char *value) {
                           (uint32_t)(uintptr_t)value, 0);
 }
 
+uint32_t user_brk(uint32_t address) {
+    return (uint32_t)syscall_invoke(SYS_BRK, address, 0, 0);
+}
+
+void *user_sbrk(int increment) {
+    uint32_t previous = user_brk(0);
+    uint32_t wanted = previous + (uint32_t)increment;
+    if (increment == 0) return (void *)(uintptr_t)previous;
+    /* The sum must move in the direction of the increment, or it wrapped. */
+    if ((increment > 0) != (wanted > previous)) return USER_SBRK_FAILED;
+    if (user_brk(wanted) != wanted) return USER_SBRK_FAILED;
+    return (void *)(uintptr_t)previous;
+}
+
+int user_sleep_ms(uint32_t milliseconds) {
+    return syscall_invoke(SYS_SLEEP, milliseconds, 0, 0);
+}
+
+unsigned int user_sleep(unsigned int seconds) {
+    /* One call covers about 49 days; longer sleeps are split. */
+    while (seconds > 4000000u) {
+        int left = user_sleep_ms(4000000000u);
+        if (left) return seconds - 4000000u + ((unsigned int)left + 999u) / 1000u;
+        seconds -= 4000000u;
+    }
+    return ((unsigned int)user_sleep_ms(seconds * 1000u) + 999u) / 1000u;
+}
+
+int user_usleep(unsigned int microseconds) {
+    return user_sleep_ms(microseconds / 1000u + (microseconds % 1000u ? 1u : 0u)) ? -1 : 0;
+}
+
 int user_mkdir(const char *path) {
     return syscall_invoke(SYS_MKDIR, (uint32_t)(uintptr_t)path, 0, 0);
 }

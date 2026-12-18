@@ -3,9 +3,11 @@
 ## Current boundary
 
 The kernel keeps its identity mapping supervisor-only. Every user process gets
-its own page directory over `0x80000000`-`0x84000000`, a 4 KiB kernel stack and
-a table entry managed by a round-robin scheduler that preempts ring-3 code from
-the timer (see "Background jobs" below). `process_spawn_user` loads an ELF asynchronously; `SYS_WAIT` blocks a
+its own page directory over `0x80000000`-`0x84000000`, an 8 KiB kernel stack,
+its own FPU/SSE registers and a heap that `SYS_BRK` moves. A round-robin
+scheduler preempts ring-3 code from the timer (see "Background jobs" below).
+`docs/PROCESS.md` describes processes in detail: structure, states, FPU, heap,
+sleep and limits. `process_spawn_user` loads an ELF asynchronously; `SYS_WAIT` blocks a
 parent until a child exits, zombies keep the exit status until reaped, and
 orphans are re-parented to PID 1. `SYS_IPC` provides a small generic mailbox
 (see `docs/INIT.md` for the versioned PIUX-IPC/1 protocol built on top).
@@ -13,8 +15,9 @@ PID 1 is `/sbin/init.elf`; if it is missing or dies the kernel falls back to
 the recovery shell. ELF `PT_LOAD` segments get user permissions, non-writable
 segments are made read-only, and segments cannot overlap the 64 KiB user stack
 at the top of the range. Syscall buffers are checked against the active page
-tables; output buffers must also be writable. A user-mode CPU exception kills
-only the offending process and reports it on the VGA console.
+tables; output buffers must also be writable. A CPU exception in user mode ends
+the program, with exit status 128 + exception number, and leaves the rest of the
+system running; `docs/PROCESS.md` has the details.
 
 PDE and its registered applications are built as `build/<arch>/user/desktop.elf`, not
 linked into `kernel.elf`. The desktop uses `int 0x80` services for batched
@@ -29,9 +32,9 @@ automatically.
 
 ## Background jobs, scheduling and blocking
 
-The timer (IRQ0, 100 Hz) preempts ring-3 code: every second tick it runs
-`process_idle_yield`, which picks the next ready process in round-robin order
-(the scan starts after the current slot). The kernel itself is never preempted,
+The timer (IRQ0) preempts ring-3 code when its time slice of 20 ms is over or a
+sleeping process has to wake up, and the next ready process runs in round-robin
+order. The kernel itself is never preempted,
 because its paths (spawn buffers, shell capture, ext2 block buffer) are not
 reentrant; the timer handler sends its EOI before any switch.
 
@@ -59,8 +62,8 @@ the built-ins `pde`/`desktop` still start the desktop with `process_exec`.
 
 ## Environment variables and PATH
 
-Every process has an environment block (`PROCESS_ENV_SIZE`, 512 bytes): a list
-of `NAME=VALUE` strings. A child receives a copy of its parent's environment
+Every process has an environment block (as long as needed, at most 4096 bytes):
+a list of `NAME=VALUE` strings. A child receives a copy of its parent's environment
 when it is spawned. The idle context, used by the kernel shell and by init's
 spawn, starts with `PATH=/usr/bin`.
 
@@ -124,11 +127,13 @@ The choice is saved in `$XDG_CONFIG_HOME/piux/wallpaper.conf` and loaded when
 the desktop starts.
 
 PNG decoding is built into the desktop with `stb_image` (single-header, PNG
-only, freestanding bump-allocator backend). PNG files from
+only, freestanding); `user/lib/image.h` reads a file and `user/lib/heap.h` gives
+the memory, only for as long as it is needed. PNG files from
 `user/desktop/images/` are installed directly in `/usr/share/backgrounds/piux/`
 and listed by the Wallpaper window. The image is scaled to cover the screen
-(the longer side is cropped), and it must fit in 1920×1080. Without a
-background the desktop draws its gradient.
+(the longer side is cropped), and it must fit in 1920×1080. It is kept in memory
+at the size of the screen and read again if the resolution changes. Without a
+background, or without the memory for it, the desktop draws its gradient.
 
 ## Image Viewer
 
@@ -137,7 +142,8 @@ background the desktop draws its gradient.
 `image/png`, so double-clicking a PNG in the File Manager opens it. The image
 is decoded with the same PNG decoder as the wallpaper (up to 1920×1080, file
 up to 2 MB) and scaled to fit the window. Left/Right (or a click on the left or
-right half) show the previous/next PNG in the same folder.
+right half) show the previous/next PNG in the same folder. The memory of the
+image is given back when the window is closed.
 
 ## Notepad
 
@@ -171,22 +177,20 @@ arguments as a single string (`SYS_GETARGS`):
   `SYS_DISPLAY_SET`. The mode table, detection and `/etc/xdg/piux/display` live in the
   kernel (`kernel/video/display.c`), see `docs/DISPLAY.md`.
 
-`build/<arch>/user/isolation_test.elf` attempts to read kernel memory and should exit
-with status `142` (page fault) when installed and launched with
-`run /isolation_test`.
+`build/<arch>/user/isolation_test.elf` attempts to read kernel memory: installed and
+launched with `run /isolation_test`, it must stop with a page fault and exit
+status 142, while the desktop goes on.
 
 ## Remaining Work
 
-The scheduler is round-robin only (no priorities, and the time slice is a fixed
-two timer ticks), there is no copy-on-write fork, and the
+The scheduler has no priorities and a fixed time slice, there is no
+copy-on-write fork, and the
 ELF loader still stages whole files in a 256 KiB static buffer. ELF images are
 mapped and copied into a target address space through the new
 `memory_user_map_into`/`memory_user_protect_into`/`memory_user_copy_into`
 primitives, so spawning never switches page directories; user pointers passed
 to `SYS_SPAWN` are copied into kernel memory before use. The kernel VGA log and
 user graphics share one framebuffer, so kernel messages can appear over a
-running graphical session until the next redraw. The frame allocator
-is limited to the first 64 MiB and further capped by the contiguous
-upper-memory size reported by Multiboot; it does not yet consume the full
-Multiboot memory map. The current 32-bit non-PAE setup has no NX bit, so the
+running graphical session until the next redraw. `docs/PROCESS.md` lists the
+known problems of process management. The current 32-bit non-PAE setup has no NX bit, so the
 CPU cannot enforce non-executable user data pages.

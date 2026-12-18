@@ -36,6 +36,7 @@
 │   ├── INIT.md
 │   ├── MEMORY.md
 │   ├── MODULES.md
+│   ├── PROCESS.md
 │   ├── USERSPACE.md
 │   ├── DESKTOP.md
 │   └── XDG.md
@@ -54,11 +55,18 @@
 │   │   ├── context.h
 │   │   ├── core_services.c
 │   │   ├── core_symbols.c
+│   │   ├── cpu.h
 │   │   ├── elf.c
 │   │   ├── elf.h
+│   │   ├── files.c
+│   │   ├── files.h
+│   │   ├── fpu.c
+│   │   ├── fpu.h
 │   │   ├── gdt.c
 │   │   ├── gdt_flush.asm
 │   │   ├── gdt.h
+│   │   ├── handles.c
+│   │   ├── handles.h
 │   │   ├── heap.c
 │   │   ├── idt.c
 │   │   ├── interrupt_entry.asm
@@ -209,8 +217,13 @@
     ├── lib
     │   ├── api.c
     │   ├── api.h
+    │   ├── heap.c
+    │   ├── heap.h
+    │   ├── image.c
+    │   ├── image.h
     │   ├── pixelfont.c
     │   ├── pixelfont.h
     │   ├── ustr.c
     │   └── ustr.h
+    ├── process_test.c
     └── user.ld

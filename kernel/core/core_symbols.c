@@ -14,6 +14,7 @@ extern ext2_filesystem_t fs;
 #include "../video/shell.h"
 #include "timer.h"
 #include "process.h"
+#include "handles.h"
 #include "panic.h"
 #include "elf.h"
 #include "../net/http.h"
@@ -32,7 +33,7 @@ extern char _os_infos_end[];
 
 static const char *const core_symbol_names[] = {
 
-    "kmalloc", "kfree", "memory_range_valid", "memory_user_range_valid",
+    "kmalloc", "kfree", "memory_heap_stats", "memory_range_valid", "memory_user_range_valid",
     "memory_address_space_create", "memory_address_space_activate",
     "memory_address_space_destroy", "memory_user_map", "memory_user_protect",
     "paging_enabled",
@@ -76,8 +77,10 @@ static const char *const core_symbol_names[] = {
     "process_exec", "process_getpid", "process_getuid", "process_yield",
     "process_spawn_user", "process_spawn_and_wait", "process_wait", "process_exit",
     "process_schedule", "process_ipc_send", "process_ipc_recv", "process_get_args",
-    "process_enable_scheduler", "process_idle_yield", "process_pid1_alive",
-    "process_at",
+    "process_enable_scheduler", "process_pid1_alive",
+    "process_at", "process_info", "process_idle_ticks", "process_open_files",
+
+    "handle_add", "handle_get", "handle_remove",
 
     "net_htons", "net_htonl", "net_checksum",
     "net_parse_ip", "net_resolve_host", "net_format_ip",
@@ -110,7 +113,7 @@ static const char *const core_symbol_names[] = {
 };
 
 static const void *const core_symbol_addresses[] = {
-    PIUX_EXPORT(kmalloc), PIUX_EXPORT(kfree),
+    PIUX_EXPORT(kmalloc), PIUX_EXPORT(kfree), PIUX_EXPORT(memory_heap_stats),
     PIUX_EXPORT(memory_range_valid), PIUX_EXPORT(memory_user_range_valid),
     PIUX_EXPORT(memory_address_space_create), PIUX_EXPORT(memory_address_space_activate),
     PIUX_EXPORT(memory_address_space_destroy), PIUX_EXPORT(memory_user_map),
@@ -160,8 +163,12 @@ static const void *const core_symbol_addresses[] = {
     PIUX_EXPORT(process_wait), PIUX_EXPORT(process_exit),
     PIUX_EXPORT(process_schedule), PIUX_EXPORT(process_ipc_send),
     PIUX_EXPORT(process_ipc_recv), PIUX_EXPORT(process_get_args),
-    PIUX_EXPORT(process_enable_scheduler), PIUX_EXPORT(process_idle_yield),
+    PIUX_EXPORT(process_enable_scheduler),
     PIUX_EXPORT(process_pid1_alive), PIUX_EXPORT(process_at),
+    PIUX_EXPORT(process_info), PIUX_EXPORT(process_idle_ticks),
+    PIUX_EXPORT(process_open_files),
+
+    PIUX_EXPORT(handle_add), PIUX_EXPORT(handle_get), PIUX_EXPORT(handle_remove),
     PIUX_EXPORT(net_htons), PIUX_EXPORT(net_htonl), PIUX_EXPORT(net_checksum),
     PIUX_EXPORT(net_parse_ip), PIUX_EXPORT(net_resolve_host),
     PIUX_EXPORT(net_format_ip),

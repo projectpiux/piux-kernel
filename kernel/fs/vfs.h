@@ -6,12 +6,20 @@
 #define VFS_O_READ  0x01
 #define VFS_O_WRITE 0x02
 #define VFS_O_CREATE 0x04
+/* Set by the VFS itself on the files of /proc, never by a caller. */
 #define VFS_O_PROCFS 0x40000000
+/* What a program may ask for. */
+#define VFS_O_USER (VFS_O_READ | VFS_O_WRITE | VFS_O_CREATE)
 
 #define VFS_FD_STDIN  0
 #define VFS_FD_STDOUT 1
 #define VFS_FD_STDERR 2
-#define VFS_MAX_FDS 32
+
+/*
+ * These descriptors belong to the kernel: one for each open file of the whole
+ * system, as many as memory allows. The ones a program sees are in
+ * kernel/core/files.h. 0, 1 and 2 are the console and are always open.
+ */
 
 typedef void (*vfs_console_putc_t)(char character);
 

@@ -15,13 +15,17 @@
 #include "taskbar.h"
 
 extern void vga_clear(void);
-extern const uint8_t _binary_build_cursor_rgba_start[];
-extern const uint8_t _binary_build_cursor_rgba_end[];
+extern const uint8_t _binary_cursor_rgba_start[];
+extern const uint8_t _binary_cursor_rgba_end[];
 
 #define DESKTOP_MIN_WIDTH       320
 #define DESKTOP_MIN_HEIGHT      240
 #define DESKTOP_CURSOR_SIZE     24
 #define DESKTOP_KEY_DRAIN_LIMIT 32
+/* Timer ticks (10 ms) without input or output before the idle loop sleeps. */
+#define DESKTOP_IDLE_TICKS      50
+/* Then it looks at the keyboard and the mouse this often. */
+#define DESKTOP_IDLE_SLEEP_MS   10
 #define DESKTOP_CASCADE_STEPS   6
 
 #define DESKTOP_KEY_CTRL_Q      17
@@ -124,8 +128,8 @@ static int topmost_visible(int exclude) {
 }
 
 static void draw_cursor(void) {
-    const uint8_t *pixel = _binary_build_cursor_rgba_start;
-    const uint8_t *end = _binary_build_cursor_rgba_end;
+    const uint8_t *pixel = _binary_cursor_rgba_start;
+    const uint8_t *end = _binary_cursor_rgba_end;
     int width = DESKTOP_CURSOR_SIZE;
     int height = DESKTOP_CURSOR_SIZE;
     if (end - pixel < width * height * 4) return;
@@ -195,7 +199,7 @@ static void draw_wallpaper_region(int x, int y, int width, int height) {
 static int wallpaper_changed;
 
 int desktop_set_wallpaper(const char *path) {
-    int result = wallpaper_change(path ? path : "");
+    int result = wallpaper_load(path);
     wallpaper_changed = 1;
     if (result == 0) wallpaper_save_config(wallpaper_path());
     return result;
@@ -661,6 +665,7 @@ static int pending_present;
 static int pending_redraw;
 static uint32_t display_refresh = 60;
 static uint32_t display_ticks;
+static uint32_t last_activity;      /* display_ticks of the last event handled */
 static uint32_t frame_slot = 0xFFFFFFFFu;
 
 /*
@@ -822,14 +827,21 @@ int desktop_run(void) {
         if (activity) {
             pending_present = 1;
             pending_redraw |= redraw;
+            last_activity = display_ticks;
         }
         if (pending_present && frame_due()) {
             present_frame(pending_redraw);
             pending_present = 0;
             pending_redraw = 0;
         } else if (!activity) {
-            syscall_invoke(SYS_YIELD, 0, 0, 0);
-            cpu_relax();
+            /* While the user is active the loop polls without pause; after that
+               it looks now and then and leaves the CPU idle. */
+            if (!pending_present && display_ticks - last_activity >= DESKTOP_IDLE_TICKS) {
+                user_sleep_ms(DESKTOP_IDLE_SLEEP_MS);
+            } else {
+                syscall_invoke(SYS_YIELD, 0, 0, 0);
+                cpu_relax();
+            }
         }
     }
     for (int index = 0; index < window_count; index++)

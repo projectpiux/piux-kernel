@@ -312,10 +312,36 @@ static int keyboard_decode_scancode(uint8_t scancode) {
 
 extern void net_poll(void);
 
+/* The network has no interrupt: this many packets are handled at each wake-up,
+   at least one hundred times a second. */
+#define NET_POLLS_PER_WAKE 8
+
+void keyboard_init(void) {
+    uint32_t flags;
+    asm volatile ("pushfl\n\tpopl %0\n\tcli" : "=r"(flags) :: "memory");
+    outb(0x21, inb(0x21) & (uint8_t)~0x02);
+    asm volatile ("pushl %0\n\tpopfl" : : "r"(flags) : "memory", "cc");
+}
+
+/*
+ * Stops the processor until an interrupt: a key, the mouse or the timer, which
+ * comes at every tick even if the first two never do. The controller is looked
+ * at with interrupts off, and "sti; hlt" lets them in only once the processor is
+ * halted: a key that arrives in between still wakes it. The interrupt flag goes
+ * back as it was, because an editor started by a system call waits here too.
+ */
+static void keyboard_wait(void) {
+    uint32_t flags;
+    asm volatile ("pushfl\n\tpopl %0\n\tcli" : "=r"(flags) :: "memory");
+    if (!(inb(0x64) & 1) || (inb(0x64) & 0x20)) asm volatile ("sti; hlt" ::: "memory");
+    asm volatile ("pushl %0\n\tpopfl" : : "r"(flags) : "memory", "cc");
+}
+
 int keyboard_read_char(void) {
     int character;
     while ((character = keyboard_try_read_char()) < 0) {
-        net_poll();
+        for (int poll = 0; poll < NET_POLLS_PER_WAKE; poll++) net_poll();
+        keyboard_wait();
     }
     return character;
 }

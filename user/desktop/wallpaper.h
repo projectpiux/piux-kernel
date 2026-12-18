@@ -6,19 +6,13 @@
 #define WALLPAPER_PATH_SIZE 128
 
 /*
- * The desktop background. Images are binary PPM files (P6, 8 bits per channel)
- * generated at build time from the PNG files (see the Makefile), because Piux
- * has no PNG decoder. The image covers the screen: the longer side is cropped
- * and the rest is scaled with nearest-neighbour sampling.
+ * The desktop background: a PNG file that covers the screen. The longer side is
+ * cropped and the rest is scaled with nearest-neighbour sampling.
  */
 
 /* Loads path as the background. An empty path removes it (gradient). On failure
-   the background is removed and -1 is returned. */
+   the background stays as it was and -1 is returned. */
 int wallpaper_load(const char *path);
-
-/* Loads path; when that fails the previous background is loaded again. Returns
-   0 or -1. */
-int wallpaper_change(const char *path);
 
 /* Path of the loaded background, or "" when the gradient is drawn. */
 const char *wallpaper_path(void);

@@ -21,6 +21,10 @@ typedef enum {
     KEYBOARD_LAYOUT_IT = 1
 } keyboard_layout_t;
 
+/* Lets the keyboard interrupt through; needs the IDT and the 8259 ready. */
+void keyboard_init(void);
+
+/* Waits for a key with the processor halted. */
 int keyboard_read_char(void);
 int keyboard_try_read_char(void);
 int keyboard_is_shift_pressed(void);

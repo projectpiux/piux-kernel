@@ -2,6 +2,8 @@
 #include "procfs.h"
 #include "vfs.h"
 #include "../core/process.h"
+#include "../core/memory.h"
+#include "../core/handles.h"
 
 /*
  * procfs: "everything is a file" for the live kernel state.
@@ -16,17 +18,13 @@
  * descriptor (entries are dynamic), then serves the requested byte range.
  */
 
-#define PROCFS_MAX_FDS 4
-
 typedef struct {
-    int used;
-    int flags;
     uint32_t offset;
     char path[64];
     char data[PROC_BUFFER_SIZE];
 } procfs_file_t;
 
-static procfs_file_t procfs_files[PROCFS_MAX_FDS];
+static handle_table_t procfs_files;
 static procfs_read_fn procfs_read_hook;
 
 /*
@@ -146,29 +144,24 @@ int procfs_open(const char *path, int flags) {
     if (!path || !procfs_is_proc_path(path)) return -1;
     if (procfs_node_type(path) == VFS_NODE_DIRECTORY) return -1;
     if (flags & (VFS_O_WRITE | VFS_O_CREATE)) return -1;
-    for (int fd = 0; fd < PROCFS_MAX_FDS; fd++) {
-        if (!procfs_files[fd].used) {
-            char resolved[64];
-            procfs_files[fd].used = 1;
-            procfs_files[fd].flags = flags;
-            procfs_files[fd].offset = 0;
-            procfs_files[fd].data[0] = '\0';
-            copy_text(resolved, path, sizeof(resolved));
-            procfs_resolve_self(resolved);
-            copy_text(procfs_files[fd].path, resolved, sizeof(procfs_files[fd].path));
-            return fd;
-        }
-    }
-    return -1;
+    procfs_file_t *file = kmalloc(sizeof(*file));
+    int fd;
+    if (!file) return -1;
+    file->offset = 0;
+    file->data[0] = '\0';
+    copy_text(file->path, path, sizeof(file->path));
+    procfs_resolve_self(file->path);
+    fd = handle_add(&procfs_files, file);
+    if (fd < 0) kfree(file);
+    return fd;
 }
 
 int procfs_read(int fd, char *buffer, uint32_t size) {
-    procfs_file_t *file;
+    procfs_file_t *file = handle_get(&procfs_files, fd);
     uint32_t length = 0;
     uint32_t available;
     uint32_t copied;
-    if (fd < 0 || fd >= PROCFS_MAX_FDS || !procfs_files[fd].used || !buffer) return -1;
-    file = &procfs_files[fd];
+    if (!file || !buffer) return -1;
     if (!procfs_read_hook || procfs_read_hook(file) < 0) return -1;
     while (length < sizeof(file->data) - 1 && file->data[length]) length++;
     if (length < file->offset) file->offset = length;
@@ -183,12 +176,12 @@ int procfs_read(int fd, char *buffer, uint32_t size) {
 }
 
 void procfs_close(int fd) {
-    if (fd < 0 || fd >= PROCFS_MAX_FDS) return;
-    procfs_files[fd].used = 0;
+    kfree(handle_remove(&procfs_files, fd));
 }
 
 int procfs_seek(int fd, uint32_t offset) {
-    if (fd < 0 || fd >= PROCFS_MAX_FDS || !procfs_files[fd].used) return -1;
-    procfs_files[fd].offset = offset;
+    procfs_file_t *file = handle_get(&procfs_files, fd);
+    if (!file) return -1;
+    file->offset = offset;
     return 0;
 }

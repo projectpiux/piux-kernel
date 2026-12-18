@@ -16,7 +16,13 @@ that implements the contract below can replace it.
    for the whole session.
 3. If init exits or crashes, the kernel reports it and falls back to the
    recovery shell. Orphaned processes are re-parented to PID 1 and reaped by it
-   through `SYS_WAIT`.
+   through `SYS_WAIT`. The exit of a child also ends a blocking receive of
+   messages, with the result -4, so init notices it at once.
+4. `/sbin/init` restarts a component that ends, the desktop for instance. If it
+   ends five times in a row within 10 seconds of its start, init gives up with
+   `keeps ending right after its start`; when nothing is left to run init exits,
+   and the recovery shell starts. The recovery shell waits for keys with the
+   processor halted.
 
 ## Configuration: `/etc/xdg/piux/init.conf`
 

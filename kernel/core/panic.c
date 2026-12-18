@@ -3,8 +3,6 @@
 #include "vga_log.h"
 #include "../video/video.h"
 
-extern void vga_putc(char character);
-
 /*
  * Full-screen kernel panic report.
  *
@@ -99,7 +97,7 @@ static const char *const panic_exception_hints[32] = {
 
 static char panic_line[PANIC_LINE_MAX];
 
-static const char *panic_exception_name(uint32_t vector) {
+const char *exception_name(uint32_t vector) {
     return vector < 32 ? panic_exception_names[vector] : "Unknown Exception";
 }
 
@@ -219,14 +217,10 @@ static void panic_append(char *out, uint32_t *length, const char *text) {
     out[*length] = '\0';
 }
 
-static void panic_serial_puts(const char *text) {
-    while (*text) vga_putc(*text++);
-}
-
 static void panic_serial_line(const char *label, const char *value) {
-    panic_serial_puts(label);
-    panic_serial_puts(value);
-    panic_serial_puts("\n");
+    serial_write(label);
+    serial_write(value);
+    serial_write("\r\n");
 }
 
 
@@ -254,7 +248,7 @@ void kernel_panic(const panic_frame_t *frame, const char *message) {
         for (uint32_t index = 0; index < sizeof(report) / sizeof(uint32_t); index++) slot[index] = 0;
     }
 
-    name = panic_exception_name(report.vector);
+    name = exception_name(report.vector);
     hint = panic_exception_hint(report.vector);
     faulted = process_current();
 
@@ -262,7 +256,7 @@ void kernel_panic(const panic_frame_t *frame, const char *message) {
     process_disable_scheduler();
 
     /* 2. Mirror the report on the serial port for logs and debugging. */
-    panic_serial_puts("\n*** KERNEL PANIC ***\n");
+    serial_write("\r\n*** KERNEL PANIC ***\r\n");
     panic_serial_line("reason: ", message ? message : "unknown");
     panic_serial_line("exception: ", name);
     panic_serial_line("hint: ", hint);
@@ -289,6 +283,9 @@ void kernel_panic(const panic_frame_t *frame, const char *message) {
     /* 3. Paint the full-screen report over every user-space surface. */
     width = video_pixel_width > 0 ? (uint32_t)video_pixel_width : 640u;
     height = video_pixel_height > 0 ? (uint32_t)video_pixel_height : 480u;
+    /* The desktop may have been interrupted with a frame open: everything drawn
+       would stay in the back buffer. Presenting closes the frame. */
+    video_present();
     video_clear();
     if (width < 320) width = 320;
     if (height < 240) height = 240;

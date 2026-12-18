@@ -18,18 +18,22 @@
 #define SYS_EXIT 8
 #define SYS_GETARGS 27
 #define SYS_UNLINK 35
+#define SYS_BRK 38
+#define SYS_SLEEP 39
 
 #define PX_READ 1
 #define PX_WRITE 2
 #define PX_CREATE 4
 
-#define HEAP_SIZE 1048576
+/* alloc takes memory from the kernel in blocks of at least this many bytes. */
+#define HEAP_STEP 65536
 
 /* Prototype for gcc; cc treats __syscall as an intrinsic and ignores it. */
 int __syscall();
 
-char heap_area[HEAP_SIZE];
-int heap_used;
+/* Unused part of the last block that alloc got from the kernel. */
+char *heap_next;
+int heap_left;
 
 int sys_read(int fd, char *buf, int count) {
     return __syscall(SYS_READ, fd, buf, count);
@@ -54,6 +58,22 @@ int sys_unlink(char *path) {
 /* The kernel writes up to 128 bytes; buf must be at least that large. */
 int sys_getargs(char *buf) {
     return __syscall(SYS_GETARGS, buf, 0, 0);
+}
+
+/* Like sys_getargs, for a buffer of size bytes (0 is not a valid size). */
+int sys_getargs_n(char *buf, int size) {
+    return __syscall(SYS_GETARGS, buf, size, 0);
+}
+
+/* Moves the end of the heap and returns the resulting one: the request was
+   granted if the two are equal. 0 only asks. */
+int sys_brk(int end) {
+    return __syscall(SYS_BRK, end, 0, 0);
+}
+
+/* Blocks for at least ms milliseconds without using the CPU. */
+int sys_sleep(int ms) {
+    return __syscall(SYS_SLEEP, ms, 0, 0);
 }
 
 void sys_exit(int status) {
@@ -208,16 +228,39 @@ int vformat(int fd, char *fmt, int *ap) {
     return 0;
 }
 
-/* Bump allocator over heap_area. Memory is never freed. */
+/* Moves the end of the heap by n bytes, forward or back, and returns the
+   previous end, or 0 if the kernel refuses. New memory reads as zero, except
+   for what is left of a page that the program had already used. */
+char *heap_grow(int n) {
+    int old = sys_brk(0);
+    if (sys_brk(old + n) != old + n) {
+        return 0;
+    }
+    return old;
+}
+
+/* Bump allocator over the process heap: the memory is never freed. Stops the
+   program when there is no more. malloc and free are in stdlib.h. */
 char *alloc(int n) {
     char *p;
+    int step;
     n = (n + 3) / 4 * 4;
-    if (heap_used + n > HEAP_SIZE) {
-        put_str(2, "out of memory\n");
-        sys_exit(1);
+    if (n > heap_left) {
+        step = HEAP_STEP;
+        if (n > step) {
+            step = n;
+        }
+        p = heap_grow(step);
+        if (p == 0) {
+            put_str(2, "out of memory\n");
+            sys_exit(1);
+        }
+        heap_next = p;
+        heap_left = step;
     }
-    p = heap_area + heap_used;
-    heap_used = heap_used + n;
+    p = heap_next;
+    heap_next = heap_next + n;
+    heap_left = heap_left - n;
     return p;
 }
 

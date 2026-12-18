@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "ramfs.h"
+#include "../core/memory.h"
 
 ramfs_t ramfs;
 
@@ -59,6 +60,8 @@ int ramfs_write_file(const char *filename, const char *data, uint32_t size) {
     if (idx < 0) return -1;
 
     if (size > RAMFS_MAX_FILESIZE) size = RAMFS_MAX_FILESIZE;
+    if (!ramfs.files[idx].data) ramfs.files[idx].data = kmalloc(RAMFS_MAX_FILESIZE);
+    if (!ramfs.files[idx].data) return -1;
 
     for (uint32_t i = 0; i < size; i++) {
         ramfs.files[idx].data[i] = data[i];

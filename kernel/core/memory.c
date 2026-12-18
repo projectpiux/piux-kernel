@@ -437,6 +437,11 @@ int pmm_frame_is_free(uint32_t address) {
     return bit_get(frame_free, address / PAGE_SIZE);
 }
 
+int memory_heap_frames_available(uint32_t frames) {
+    return free_frames > MEMORY_KERNEL_RESERVE_FRAMES &&
+           frames <= free_frames - MEMORY_KERNEL_RESERVE_FRAMES;
+}
+
 void memory_pmm_stats(memory_pmm_stats_t *stats) {
     uint32_t flags;
     if (!stats) return;
@@ -602,6 +607,29 @@ int memory_user_protect_into(const memory_address_space_t *address_space, uint32
                              uint32_t size, int writable) {
     if (!address_space || !address_space->directory) return -1;
     return user_protect_into(address_space->directory, address, size, writable);
+}
+
+int memory_user_unmap_into(const memory_address_space_t *address_space, uint32_t address,
+                           uint32_t size) {
+    uint32_t end = address + size;
+    if (!address_space || !address_space->directory) return -1;
+    if (((address | size) & (PAGE_SIZE - 1)) || end < address ||
+        address < USER_SPACE_BASE || end > USER_SPACE_TOP) return -1;
+    for (uint32_t page = address; page < end; page += PAGE_SIZE) {
+        uint32_t *table = table_for(address_space->directory, page);
+        uint32_t *entry;
+        uint32_t frame;
+        if (!table) continue;
+        entry = &table[(page >> 12) & 0x3ff];
+        if ((*entry & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER)) continue;
+        frame = *entry & PAGE_ADDRESS;
+        *entry = 0;
+        /* Before the frame can have another owner: a stale TLB entry would let
+           this process keep writing to it. */
+        asm volatile ("invlpg (%0)" : : "r"(page) : "memory");
+        pmm_free_frame(frame);
+    }
+    return 0;
 }
 
 int memory_user_copy_into(const memory_address_space_t *address_space, uint32_t user_address,

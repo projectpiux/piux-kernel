@@ -1,5 +1,6 @@
 #include "video.h"
 #include "../core/vga_log.h"
+#include "../core/memory.h"
 
 #define MULTIBOOT_BOOTLOADER_MAGIC 0x2BADB002
 #define MULTIBOOT_INFO_FRAMEBUFFER (1u << 12)
@@ -7,13 +8,7 @@
 #define VGA_COLUMNS 80
 #define VGA_ROWS 25
 
-#ifndef VIDEO_BACKBUFFER_WIDTH
-#define VIDEO_BACKBUFFER_WIDTH 1920
-#endif
-#ifndef VIDEO_BACKBUFFER_HEIGHT
-#define VIDEO_BACKBUFFER_HEIGHT 1080
-#endif
-#define VIDEO_BACKBUFFER_BYTES (VIDEO_BACKBUFFER_WIDTH * VIDEO_BACKBUFFER_HEIGHT * 4)
+#define VIDEO_BACKBUFFER_ALIGN 64
 
 #ifndef VIDEO_MAX_DRIVERS
 #define VIDEO_MAX_DRIVERS 8
@@ -60,7 +55,10 @@ static struct {
     uint8_t xrgb;
 } fb;
 
-static uint8_t video_backbuffer[VIDEO_BACKBUFFER_BYTES] __attribute__((aligned(64)));
+/* As large as the current mode needs; 0 before video_backbuffer_init(). */
+static uint8_t *video_backbuffer;
+static uint32_t backbuffer_size;
+static int backbuffer_wanted;
 static uint32_t shadow_pitch;
 static int shadow_ready;
 
@@ -820,7 +818,7 @@ static int surface_apply(const struct video_surface_info *info) {
     }
 
     shadow_pitch = fb.width * bytes;
-    shadow_ready = shadow_pitch <= VIDEO_BACKBUFFER_BYTES / fb.height;
+    shadow_ready = shadow_pitch <= backbuffer_size / fb.height;
     for (int i = 0; i < 16; i++) palette_pixel[i] = framebuffer_color(vga_palette[i]);
 
     video_pixel_width = (int)fb.width;
@@ -844,12 +842,51 @@ int video_mode_supported(uint32_t width, uint32_t height, uint8_t bpp) {
     return active_driver->supports_mode(width, height, bpp);
 }
 
+void video_backbuffer_init(void) {
+    uint64_t size = (uint64_t)shadow_pitch * fb.height;
+    backbuffer_wanted = 1;
+    if (!video_framebuffer_ready || shadow_ready || size > 0xFFFFFFFFull) return;
+    video_backbuffer = kmalloc_aligned((uint32_t)size, VIDEO_BACKBUFFER_ALIGN);
+    if (!video_backbuffer) {
+        vga_log_warn("video: no memory for the back buffer");
+        return;
+    }
+    backbuffer_size = (uint32_t)size;
+    /* What has been drawn so far stays on the screen when it scrolls. */
+    vram_sync();
+    for (uint32_t y = 0; y < fb.height; y++)
+        mem_copy(video_backbuffer + (uintptr_t)y * shadow_pitch, fb.base + (uintptr_t)y * fb.pitch, shadow_pitch);
+    shadow_ready = 1;
+}
+
+/* The new back buffer is allocated before the mode changes, so that a mode there
+   is no memory for is refused and the screen stays as it is. */
 int video_set_mode(uint32_t width, uint32_t height, uint8_t bpp) {
     struct video_surface_info surface;
-    if (!active_driver || !active_driver->set_mode) return 0;
+    uint8_t *buffer = 0;
+    uint64_t wanted = (uint64_t)width * height * ((bpp + 7u) >> 3);
+    uint32_t size = (uint32_t)wanted;
+    if (!active_driver || !active_driver->set_mode || !wanted || wanted != size) return 0;
+    if (backbuffer_wanted && size != backbuffer_size) {
+        buffer = kmalloc_aligned(size, VIDEO_BACKBUFFER_ALIGN);
+        if (!buffer && size > backbuffer_size) {
+            vga_log_warn("video: no memory for a back buffer of %ux%u", width, height);
+            return 0;
+        }
+    }
     vram_sync();
     mem_zero(&surface, sizeof surface);
-    if (!active_driver->set_mode(width, height, bpp, &surface)) return 0;
+    if (!active_driver->set_mode(width, height, bpp, &surface)) {
+        kfree(buffer);
+        return 0;
+    }
+    if (buffer) {
+        uint8_t *previous = video_backbuffer;
+        shadow_ready = 0;
+        video_backbuffer = buffer;
+        backbuffer_size = size;
+        kfree(previous);
+    }
     return surface_apply(&surface);
 }
 
@@ -1102,7 +1139,7 @@ void video_scroll(void) {
 void video_put_scaled_cell(int x, int y, int scale, char character, uint32_t color) {
     uint32_t foreground = framebuffer_color(color);
     int sx, sy;
-    if (!video_framebuffer_ready || !shadow_ready || scale <= 0) return;
+    if (!video_framebuffer_ready || scale <= 0) return;
     if (!shadow_ready) vram_sync();
     sx = (int)video_origin_x + scale * VIDEO_CELL_WIDTH;
     sy = (int)video_origin_y + scale * VIDEO_CELL_HEIGHT;

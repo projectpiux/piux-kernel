@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "../kernel/core/io.h"
+#include "../kernel/core/timer.h"
 
 typedef void (*vga_puts_t)(const char*);
 typedef void (*vga_putc_t)(char);
@@ -8,17 +9,12 @@ static int is_now(const char *param) {
 	return param[0] == 'n' && param[1] == 'o' && param[2] == 'w' && param[3] == '\0';
 }
 
-static void wait_100ms(void) {
-	uint16_t count = 11932;
-	uint8_t speaker = inb(0x61);
+#define SHUTDOWN_DELAY_TICKS (60 * TIMER_HZ)
 
-	outb(0x61, speaker | 1);
-	outb(0x43, 0xB0);
-	outb(0x42, count & 0xFF);
-	outb(0x42, count >> 8);
-	while ((inb(0x61) & 0x20) == 0) {
-	}
-	outb(0x61, speaker);
+/* Sleeps until the timer or a device interrupts, over and over. */
+static void wait_ticks(uint32_t count) {
+	uint32_t end = timer_ticks() + count;
+	while ((int32_t)(end - timer_ticks()) > 0) asm volatile ("sti; hlt");
 }
 
 static void power_off(void) {
@@ -44,8 +40,6 @@ void cmd_shutdown(const char *param, vga_puts_t vga_puts, vga_putc_t vga_putc) {
 	}
 
 	vga_puts("Shutdown scheduled in 60 seconds...\n");
-	for (uint32_t tick = 0; tick < 600; tick++) {
-		wait_100ms();
-	}
+	wait_ticks(SHUTDOWN_DELAY_TICKS);
 	power_off();
 }

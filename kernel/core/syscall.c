@@ -167,6 +167,35 @@ static void copy_metadata_value(char *destination, uint32_t capacity, const char
     if (capacity) destination[0] = '\0';
 }
 
+/*
+ * While a frame is open everything is drawn in the back buffer, the text of the
+ * kernel included. A program that ends between "begin" and "present" must not
+ * leave the screen frozen for the others.
+ */
+static int screen_pid;                  /* the last process that began a frame */
+static int frame_open;
+
+static void frame_begin_by(int pid) {
+    screen_pid = pid;
+    frame_open = 1;
+}
+
+int syscall_owns_screen(int pid) {
+    return screen_pid == pid;
+}
+
+void syscall_close_frame(void) {
+    if (frame_open) video_present();
+    frame_open = 0;
+}
+
+/* Called on process exit, whatever ended the process. */
+void syscall_release_owned_by(int pid) {
+    if (screen_pid != pid) return;
+    syscall_close_frame();
+    screen_pid = 0;
+}
+
 static int user_video_region_valid(const syscall_video_region_t *region, int writable) {
     uint32_t pixels;
     if (!region || region->width <= 0 || region->height <= 0 ||
@@ -196,8 +225,9 @@ static int user_string_valid(const char *text) {
 
 static int syscall_open(const char *path, int flags) {
     if (!path) return -1;
-    if (!(flags & (VFS_O_READ | VFS_O_WRITE | VFS_O_CREATE))) flags |= VFS_O_READ;
-    return vfs_open(path, flags);
+    flags &= VFS_O_USER;
+    if (!flags) flags = VFS_O_READ;
+    return files_open(process_files(), path, flags);
 }
 
 void syscall_dispatch(syscall_registers_t *registers) {
@@ -205,27 +235,27 @@ void syscall_dispatch(syscall_registers_t *registers) {
     int from_user = syscall_from_user(registers);
     switch (registers->eax) {
         case SYS_READ:
-            if (from_user && !memory_user_range_valid((void *)registers->ecx, registers->edx, 0)) break;
-            result = vfs_read((int)registers->ebx, (void *)registers->ecx, registers->edx);
+            if (from_user && !memory_user_range_valid((void *)registers->ecx, registers->edx, 1)) break;
+            result = files_read(process_files(), (int)registers->ebx, (void *)registers->ecx, registers->edx);
             break;
         case SYS_WRITE:
             if (from_user && !memory_user_range_valid((void *)registers->ecx, registers->edx, 0)) break;
-            if (from_user && (registers->ebx == VFS_FD_STDOUT || registers->ebx == VFS_FD_STDERR) &&
-                process_job_token()) {
+            if (from_user && process_job_token() &&
+                files_is_console_output(process_files(), (int)registers->ebx)) {
                 result = job_write_from_process((const char *)registers->ecx, registers->edx);
                 break;
             }
-            result = vfs_write((int)registers->ebx, (const void *)registers->ecx, registers->edx);
+            result = files_write(process_files(), (int)registers->ebx, (const void *)registers->ecx, registers->edx);
             break;
         case SYS_OPEN:
             if (from_user && !user_string_valid((const char *)registers->ebx)) break;
             result = syscall_open((const char *)registers->ebx, (int)registers->ecx);
             break;
         case SYS_CLOSE:
-            result = vfs_close((int)registers->ebx);
+            result = files_close(process_files(), (int)registers->ebx);
             break;
         case SYS_SEEK:
-            result = vfs_seek((int)registers->ebx, registers->ecx);
+            result = files_seek(process_files(), (int)registers->ebx, registers->ecx);
             break;
         case SYS_GETPID:
             result = process_getpid();
@@ -294,6 +324,7 @@ void syscall_dispatch(syscall_registers_t *registers) {
         }
         case SYS_VIDEO_BEGIN_FRAME:
             result = video_begin_frame();
+            if (result) frame_begin_by(process_getpid());
             break;
         case SYS_VIDEO_BEGIN_REGION: {
             syscall_video_region_t *user_region = (syscall_video_region_t *)(uintptr_t)registers->ebx;
@@ -301,10 +332,11 @@ void syscall_dispatch(syscall_registers_t *registers) {
             if (from_user && !memory_user_range_valid(user_region, sizeof(region), 0)) break;
             region = *user_region;
             result = video_begin_region_frame(region.x, region.y, region.width, region.height);
+            if (result) frame_begin_by(process_getpid());
             break;
         }
         case SYS_VIDEO_PRESENT:
-
+            frame_open = 0;
             if (registers->ebx) video_present_region();
             else video_present();
             result = 0;
@@ -365,8 +397,18 @@ void syscall_dispatch(syscall_registers_t *registers) {
         }
         case SYS_GETARGS: {
             char *buffer = (char *)(uintptr_t)registers->ebx;
-            if (from_user && !memory_user_range_valid(buffer, PROCESS_ARGS_SIZE, 1)) break;
-            process_get_args(buffer, PROCESS_ARGS_SIZE);
+            uint32_t capacity = registers->ecx;
+            uint32_t size = process_args_length() + 1;
+            /* No buffer and no size: only asks for the length. */
+            if (!buffer && !capacity) {
+                result = (int)size - 1;
+                break;
+            }
+            /* Programs built before the size was honoured pass 0. */
+            if (!capacity) capacity = PROCESS_ARGS_LEGACY_SIZE;
+            if (size > capacity) size = capacity;
+            if (from_user && !memory_user_range_valid(buffer, size, 1)) break;
+            process_get_args(buffer, size);
             result = 0;
             break;
         }
@@ -449,6 +491,12 @@ void syscall_dispatch(syscall_registers_t *registers) {
             result = rename_path(from, to);
             break;
         }
+        case SYS_BRK:
+            result = (int)process_brk(registers->ebx);
+            break;
+        case SYS_SLEEP:
+            result = (int)process_sleep(registers->ebx);
+            break;
         case SYS_SYSTEM_INFO: {
             syscall_system_info_t info = {0};
             const process_t *process = process_current();
@@ -538,6 +586,9 @@ void syscall_dispatch(syscall_registers_t *registers) {
             break;
     }
     registers->eax = (uint32_t)result;
+    /* A long system call may have used up the time slice, or kept a process whose
+       sleep is over from running. */
+    if (from_user) process_preempt_point();
 }
 
 void syscall_init(void);

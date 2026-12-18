@@ -17,6 +17,8 @@
 #include "../net/ip.h"
 #include "../core/io.h"
 #include "../core/piux_module.h"
+#include "../core/memory.h"
+#include "../core/handles.h"
 
 #define PIUX_EXPORT(symbol) ((const void *)(uintptr_t)(symbol))
 
@@ -30,11 +32,12 @@ typedef struct {
     vfs_write_fn write;
 } vfs_device_t;
 
+#define VFS_PATH_SIZE 256
+
 typedef struct {
-    int used;
     int flags;
-    uint32_t offset;
-    char path[256];
+    uint32_t offset;            /* for a file of /proc, its number in procfs.c */
+    char path[VFS_PATH_SIZE];
 } vfs_fd_t;
 
 typedef struct {
@@ -51,7 +54,7 @@ extern int ramfs_read_file(const char *filename, char *buffer, uint32_t size);
 extern int ramfs_write_file(const char *filename, const char *data, uint32_t size);
 extern int ramfs_find_file(const char *filename);
 
-static vfs_fd_t descriptors[VFS_MAX_FDS];
+static handle_table_t descriptors;
 static vfs_console_putc_t console_output;
 
 static int has_permission(const char *path, int flags) {
@@ -131,6 +134,15 @@ static void text_put_u32(text_buffer_t *text, uint32_t value) {
     while (count > 0) text_putc(text, digits[--count]);
 }
 
+/* Seconds with two decimals. */
+static void text_put_ticks(text_buffer_t *text, uint32_t ticks) {
+    uint32_t hundredths = ticks % TIMER_HZ * 100 / TIMER_HZ;
+    text_put_u32(text, ticks / TIMER_HZ);
+    text_putc(text, '.');
+    text_put_u32(text, hundredths / 10);
+    text_put_u32(text, hundredths % 10);
+}
+
 static void text_put_hex8(text_buffer_t *text, uint8_t value, int upper) {
     const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     text_putc(text, digits[(value >> 4) & 0xf]);
@@ -158,6 +170,7 @@ static const char *process_state_text(process_state_t state) {
         case PROCESS_RUNNING: return "R (running)";
         case PROCESS_READY: return "R (ready)";
         case PROCESS_BLOCKED: return "S (blocked)";
+        case PROCESS_SLEEPING: return "S (sleeping)";
         case PROCESS_ZOMBIE: return "Z (zombie)";
         default: return "?";
     }
@@ -224,18 +237,36 @@ static int zero_write(const void *buffer, uint32_t size, uint32_t offset, uint32
     return 0;
 }
 
+/* The disk moves whole sectors. The end of a request that is not a whole one
+   goes through here: the caller's memory stops where the request does. */
+#define SECTOR_SIZE 512
+static uint8_t last_sector[SECTOR_SIZE];
+
 static int disk_read(void *buffer, uint32_t size, uint32_t offset, uint32_t *done) {
-    if (offset % 512) return -1;
-    uint32_t sectors = (size + 511) / 512;
-    if (sectors == 0 || ata_read_sectors(offset / 512, sectors, buffer) < 0) return -1;
+    uint32_t sectors = size / SECTOR_SIZE;
+    uint32_t rest = size % SECTOR_SIZE;
+    if (offset % SECTOR_SIZE || size == 0) return -1;
+    if (sectors && ata_read_sectors(offset / SECTOR_SIZE, sectors, buffer) < 0) return -1;
+    if (rest) {
+        if (ata_read_sectors(offset / SECTOR_SIZE + sectors, 1, last_sector) < 0) return -1;
+        for (uint32_t index = 0; index < rest; index++)
+            ((uint8_t *)buffer)[size - rest + index] = last_sector[index];
+    }
     *done = size;
     return 0;
 }
 
 static int disk_write(const void *buffer, uint32_t size, uint32_t offset, uint32_t *done) {
-    if (offset % 512) return -1;
-    uint32_t sectors = (size + 511) / 512;
-    if (sectors == 0 || ata_write_sectors(offset / 512, sectors, (uint8_t *)buffer) < 0) return -1;
+    uint32_t sectors = size / SECTOR_SIZE;
+    uint32_t rest = size % SECTOR_SIZE;
+    if (offset % SECTOR_SIZE || size == 0) return -1;
+    if (sectors && ata_write_sectors(offset / SECTOR_SIZE, sectors, (uint8_t *)buffer) < 0) return -1;
+    if (rest) {
+        if (ata_read_sectors(offset / SECTOR_SIZE + sectors, 1, last_sector) < 0) return -1;
+        for (uint32_t index = 0; index < rest; index++)
+            last_sector[index] = ((const uint8_t *)buffer)[size - rest + index];
+        if (ata_write_sectors(offset / SECTOR_SIZE + sectors, 1, last_sector) < 0) return -1;
+    }
     *done = size;
     return 0;
 }
@@ -278,19 +309,16 @@ static int is_directory(const char *path) {
 
 static int write_uptime(void *file) {
     text_buffer_t text = { procfs_file_buffer(file), PROC_BUFFER_SIZE, 0 };
-    uint32_t ticks = timer_ticks();
     text_clear(&text);
-    text_put_u32(&text, ticks / 100);
-    text_putc(&text, '.');
-    text_put_u32(&text, (ticks % 100) / 10);
-    text_put_u32(&text, ticks % 10);
-    text_puts(&text, " ");
-    text_put_u32(&text, ticks / 100);
-    text_puts(&text, ".00\n");
+    text_put_ticks(&text, timer_ticks());
+    text_putc(&text, ' ');
+    text_put_ticks(&text, process_idle_ticks());
+    text_putc(&text, '\n');
     return 0;
 }
 
 static int write_meminfo(void *file) {
+    memory_heap_stats_t heap;
     text_buffer_t text = { procfs_file_buffer(file), PROC_BUFFER_SIZE, 0 };
     text_clear(&text);
     text_puts(&text, "MemTotal:       ");
@@ -303,7 +331,14 @@ static int write_meminfo(void *file) {
     text_put_u32(&text, system_memory_lower_kb);
     text_puts(&text, " kB\nHighTotal:      ");
     text_put_u32(&text, system_memory_upper_kb);
-    text_puts(&text, " kB\n");
+    memory_heap_stats(&heap);
+    text_puts(&text, " kB\nKernelHeap:     ");
+    text_put_u32(&text, (heap.used_bytes + 1023) / 1024);
+    text_puts(&text, " kB\nKernelHeapFree: ");
+    text_put_u32(&text, heap.free_bytes / 1024);
+    text_puts(&text, " kB\nKernelBlocks:   ");
+    text_put_u32(&text, heap.used_blocks);
+    text_putc(&text, '\n');
     return 0;
 }
 
@@ -387,59 +422,55 @@ static int parse_pid(const char *path, int *pid, const char **rest) {
     return 0;
 }
 
-static const process_t *process_for_pid(int pid) {
-    const process_t *fallback = 0;
-    for (int index = 0; index < PROCESS_MAX; index++) {
-        const process_t *process = process_at(index);
-        if (!process) continue;
-        if (process->pid == pid) return process;
-        if (!fallback) fallback = process;
-    }
-    /* The kernel shell has no process context (pid 0): fall back to the first
-       live process so /proc/self still reports something useful. */
-    return pid <= 0 ? fallback : 0;
+/* Looks up the process a /proc/<pid>/... file belongs to. */
+static int process_of_file(void *file, process_info_t *info) {
+    int pid;
+    const char *name;
+    if (parse_pid(procfs_file_path(file), &pid, &name) < 0) return -1;
+    return process_info(pid, info);
+}
+
+static void text_put_field(text_buffer_t *text, const char *label, uint32_t value) {
+    text_puts(text, label);
+    text_put_u32(text, value);
 }
 
 static int write_process_status(void *file) {
     text_buffer_t text = { procfs_file_buffer(file), PROC_BUFFER_SIZE, 0 };
-    int pid;
-    const char *name;
-    const process_t *process;
-    if (parse_pid(procfs_file_path(file), &pid, &name) < 0) return -1;
-    process = process_for_pid(pid);
-    if (!process) return -1;
+    process_info_t process;
+    if (process_of_file(file, &process) < 0) return -1;
     text_clear(&text);
     text_puts(&text, "Name:\t");
-    text_puts(&text, process->name);
+    text_puts(&text, process.name);
     text_puts(&text, "\nState:\t");
-    text_puts(&text, process_state_text(process->state));
-    text_puts(&text, "\nPid:\t");
-    text_put_u32(&text, (uint32_t)process->pid);
-    text_puts(&text, "\nPPid:\t");
-    text_put_u32(&text, (uint32_t)process->parent_pid);
-    text_puts(&text, "\nUid:\t");
-    text_put_u32(&text, process->uid);
+    text_puts(&text, process_state_text(process.state));
+    text_put_field(&text, "\nPid:\t", (uint32_t)process.pid);
+    text_put_field(&text, "\nPPid:\t", (uint32_t)process.parent_pid);
+    text_put_field(&text, "\nUid:\t", process.uid);
     text_puts(&text, "\nEntry:\t0x");
-    text_put_hex32(&text, process->entry_point);
+    text_put_hex32(&text, process.entry_point);
+    text_puts(&text, "\nHeap:\t0x");
+    text_put_hex32(&text, process.heap_start);
+    text_puts(&text, "-0x");
+    text_put_hex32(&text, process.heap_end);
+    text_put_field(&text, "\nFiles:\t", (uint32_t)process_open_files(process.pid));
+    text_put_field(&text, "\nCpuTicks:\t", process.cpu_ticks);
+    text_put_field(&text, "\nSwitches:\t", process.switches);
     text_puts(&text, "\nArgs:\t");
-    text_puts(&text, process->args);
+    text_puts(&text, process.args);
     text_puts(&text, "\n");
     return 0;
 }
 
 static int write_process_cmdline(void *file) {
     text_buffer_t text = { procfs_file_buffer(file), PROC_BUFFER_SIZE, 0 };
-    int pid;
-    const char *name;
-    const process_t *process;
-    if (parse_pid(procfs_file_path(file), &pid, &name) < 0) return -1;
-    process = process_for_pid(pid);
-    if (!process) return -1;
+    process_info_t process;
+    if (process_of_file(file, &process) < 0) return -1;
     text_clear(&text);
-    text_puts(&text, process->name);
-    if (process->args[0]) {
+    text_puts(&text, process.name);
+    if (process.args[0]) {
         text_putc(&text, ' ');
-        text_puts(&text, process->args);
+        text_puts(&text, process.args);
     }
     text_putc(&text, '\n');
     return 0;
@@ -447,20 +478,15 @@ static int write_process_cmdline(void *file) {
 
 static int write_process_stat(void *file) {
     text_buffer_t text = { procfs_file_buffer(file), PROC_BUFFER_SIZE, 0 };
-    int pid;
-    const char *name;
-    const process_t *process;
-    if (parse_pid(procfs_file_path(file), &pid, &name) < 0) return -1;
-    process = process_for_pid(pid);
-    if (!process) return -1;
+    process_info_t process;
+    if (process_of_file(file, &process) < 0) return -1;
     text_clear(&text);
-    text_put_u32(&text, (uint32_t)process->pid);
+    text_put_u32(&text, (uint32_t)process.pid);
     text_puts(&text, " (");
-    text_puts(&text, process->name);
+    text_puts(&text, process.name);
     text_puts(&text, ") ");
-    text_putc(&text, process_state_text(process->state)[0]);
-    text_putc(&text, ' ');
-    text_put_u32(&text, (uint32_t)process->parent_pid);
+    text_putc(&text, process_state_text(process.state)[0]);
+    text_put_field(&text, " ", (uint32_t)process.parent_pid);
     text_puts(&text, " 0 0 0\n");
     return 0;
 }
@@ -490,39 +516,49 @@ static int procfs_write_file(void *file) {
 
 /* ------------------------------------------------------------------------- */
 
+static vfs_fd_t *descriptor(int fd) {
+    return handle_get(&descriptors, fd);
+}
+
+static int descriptor_add(const char *path, int flags, uint32_t offset) {
+    vfs_fd_t *file = kmalloc(sizeof(*file));
+    int fd;
+    if (!file) return -1;
+    file->flags = flags;
+    file->offset = offset;
+    copy_path(file->path, path);
+    fd = handle_add(&descriptors, file);
+    if (fd < 0) kfree(file);
+    return fd;
+}
+
 int vfs_init(void) {
     console_output = 0;
-    for (int index = 0; index < VFS_MAX_FDS; index++) descriptors[index].used = 0;
-    descriptors[VFS_FD_STDIN].used = 1;
-    descriptors[VFS_FD_STDIN].flags = VFS_O_READ;
-    copy_path(descriptors[VFS_FD_STDIN].path, "/dev/console");
-    descriptors[VFS_FD_STDOUT].used = 1;
-    descriptors[VFS_FD_STDOUT].flags = VFS_O_WRITE;
-    copy_path(descriptors[VFS_FD_STDOUT].path, "/dev/console");
-    descriptors[VFS_FD_STDERR] = descriptors[VFS_FD_STDOUT];
+    if (descriptor_add("/dev/console", VFS_O_READ, 0) != VFS_FD_STDIN ||
+        descriptor_add("/dev/console", VFS_O_WRITE, 0) != VFS_FD_STDOUT ||
+        descriptor_add("/dev/console", VFS_O_WRITE, 0) != VFS_FD_STDERR) return -1;
     procfs_set_hook(procfs_write_file);
     return 0;
+}
+
+static int path_fits(const char *path) {
+    uint32_t length = 0;
+    while (length < VFS_PATH_SIZE && path[length]) length++;
+    return length < VFS_PATH_SIZE;
 }
 
 int vfs_open(const char *path, int flags) {
     const vfs_device_t *device;
     int regular_file;
     int fd;
-    if (!path) return -1;
+    if (!path || !path_fits(path)) return -1;
+    flags &= VFS_O_USER;
     if (procfs_is_proc_path(path)) {
         int proc_fd = procfs_open(path, flags);
         if (proc_fd < 0) return -1;
-        for (fd = 3; fd < VFS_MAX_FDS; fd++) {
-            if (!descriptors[fd].used) {
-                descriptors[fd].used = 1;
-                descriptors[fd].flags = flags | VFS_O_PROCFS;
-                descriptors[fd].offset = (uint32_t)proc_fd;
-                copy_path(descriptors[fd].path, path);
-                return fd;
-            }
-        }
-        procfs_close(proc_fd);
-        return -1;
+        fd = descriptor_add(path, flags | VFS_O_PROCFS, (uint32_t)proc_fd);
+        if (fd < 0) procfs_close(proc_fd);
+        return fd;
     }
     device = find_device(path);
     regular_file = ext2_is_mounted() ? ext2_find_inode_by_path(path) >= 0 :
@@ -539,32 +575,24 @@ int vfs_open(const char *path, int flags) {
        permission check below only applies to files that live on disk. */
     if (regular_file && !has_permission(path, flags)) return -1;
 
-    for (fd = 3; fd < VFS_MAX_FDS; fd++) {
-        if (!descriptors[fd].used) {
-            descriptors[fd].used = 1;
-            descriptors[fd].flags = flags;
-            descriptors[fd].offset = 0;
-            copy_path(descriptors[fd].path, path);
-            return fd;
-        }
-    }
-    return -1;
+    return descriptor_add(path, flags, 0);
 }
 
 int vfs_read(int fd, void *buffer, uint32_t size) {
-    if (fd < 0 || fd >= VFS_MAX_FDS || !descriptors[fd].used || !(descriptors[fd].flags & VFS_O_READ)) return -1;
-    if (descriptors[fd].flags & VFS_O_PROCFS) {
-        int result = procfs_read((int)descriptors[fd].offset, (char *)buffer, size);
+    vfs_fd_t *file = descriptor(fd);
+    if (!file || !(file->flags & VFS_O_READ)) return -1;
+    if (file->flags & VFS_O_PROCFS) {
+        int result = procfs_read((int)file->offset, (char *)buffer, size);
         if (result < 0) return -1;
         return result;
     }
-    const vfs_device_t *device = find_device(descriptors[fd].path);
+    const vfs_device_t *device = find_device(file->path);
     uint32_t done = 0;
     int result;
     if (device) {
-        result = device->read ? device->read(buffer, size, descriptors[fd].offset, &done) : -1;
+        result = device->read ? device->read(buffer, size, file->offset, &done) : -1;
     } else if (ext2_is_mounted()) {
-        result = ext2_read_file_range_by_path(descriptors[fd].path, descriptors[fd].offset,
+        result = ext2_read_file_range_by_path(file->path, file->offset,
                                               (char *)buffer, size);
         if (result < 0) return result;
         done = (uint32_t)result;
@@ -572,56 +600,60 @@ int vfs_read(int fd, void *buffer, uint32_t size) {
         /* static: an 8 KiB automatic buffer would sit in every vfs_read frame
            and overflow the 8 KiB kernel stack of the calling process. */
         static char file_buffer[8192];
-        int file_size = ramfs_read_file(descriptors[fd].path, file_buffer, sizeof(file_buffer));
-        if (file_size < 0 || descriptors[fd].offset >= (uint32_t)file_size) return 0;
-        done = (uint32_t)file_size - descriptors[fd].offset;
+        int file_size = ramfs_read_file(file->path, file_buffer, sizeof(file_buffer));
+        if (file_size < 0 || file->offset >= (uint32_t)file_size) return 0;
+        done = (uint32_t)file_size - file->offset;
         if (done > size) done = size;
         for (uint32_t index = 0; index < done; index++) {
-            ((char *)buffer)[index] = file_buffer[descriptors[fd].offset + index];
+            ((char *)buffer)[index] = file_buffer[file->offset + index];
         }
         result = (int)done;
     }
     if (result < 0) return result;
-    descriptors[fd].offset += device ? done : (uint32_t)result;
+    file->offset += device ? done : (uint32_t)result;
     return device ? (int)done : result;
 }
 
 int vfs_write(int fd, const void *buffer, uint32_t size) {
-    if (fd < 0 || fd >= VFS_MAX_FDS || !descriptors[fd].used || !(descriptors[fd].flags & VFS_O_WRITE)) return -1;
-    if (descriptors[fd].flags & VFS_O_PROCFS) return -1;
-    const vfs_device_t *device = find_device(descriptors[fd].path);
+    vfs_fd_t *file = descriptor(fd);
+    if (!file || !(file->flags & VFS_O_WRITE)) return -1;
+    if (file->flags & VFS_O_PROCFS) return -1;
+    const vfs_device_t *device = find_device(file->path);
     uint32_t done = 0;
     int result;
     if (device) {
-        result = device->write ? device->write(buffer, size, descriptors[fd].offset, &done) : -1;
-    } else if (descriptors[fd].offset == 0) {
-        result = ext2_is_mounted() ? ext2_write_file_by_path(descriptors[fd].path, buffer, size) :
-                                     ramfs_write_file(descriptors[fd].path, buffer, size);
+        result = device->write ? device->write(buffer, size, file->offset, &done) : -1;
+    } else if (file->offset == 0) {
+        result = ext2_is_mounted() ? ext2_write_file_by_path(file->path, buffer, size) :
+                                     ramfs_write_file(file->path, buffer, size);
     } else {
         return -1;
     }
     if (result < 0) return result;
-    descriptors[fd].offset += device ? done : (uint32_t)result;
+    file->offset += device ? done : (uint32_t)result;
     return device ? (int)done : result;
 }
 
 int vfs_is_regular(int fd) {
-    if (fd < 0 || fd >= VFS_MAX_FDS || !descriptors[fd].used) return 0;
-    if (descriptors[fd].flags & VFS_O_PROCFS) return 1;
-    return find_device(descriptors[fd].path) == 0;
+    vfs_fd_t *file = descriptor(fd);
+    if (!file) return 0;
+    if (file->flags & VFS_O_PROCFS) return 1;
+    return find_device(file->path) == 0;
 }
 
 int vfs_close(int fd) {
-    if (fd < 3 || fd >= VFS_MAX_FDS || !descriptors[fd].used) return -1;
-    if (descriptors[fd].flags & VFS_O_PROCFS) procfs_close((int)descriptors[fd].offset);
-    descriptors[fd].used = 0;
+    vfs_fd_t *file = fd > VFS_FD_STDERR ? handle_remove(&descriptors, fd) : 0;
+    if (!file) return -1;
+    if (file->flags & VFS_O_PROCFS) procfs_close((int)file->offset);
+    kfree(file);
     return 0;
 }
 
 int vfs_seek(int fd, uint32_t offset) {
-    if (fd < 0 || fd >= VFS_MAX_FDS || !descriptors[fd].used) return -1;
-    if (descriptors[fd].flags & VFS_O_PROCFS) return procfs_seek((int)descriptors[fd].offset, offset);
-    descriptors[fd].offset = offset;
+    vfs_fd_t *file = descriptor(fd);
+    if (!file) return -1;
+    if (file->flags & VFS_O_PROCFS) return procfs_seek((int)file->offset, offset);
+    file->offset = offset;
     return 0;
 }
 

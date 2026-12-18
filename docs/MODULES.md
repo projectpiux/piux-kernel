@@ -70,8 +70,8 @@ keeps only the first definition.
    computes its own flat layout: `SHF_ALLOC` sections (`.text`, `.data`,
    `.rodata`, `.bss`) are laid out in order with their natural alignment and
    `section->addr` is reused to hold that flat offset.
-2. **Build the image.** `arena_allocate()` carves `image_size` bytes out of a
-   4 MiB module arena (allocated once by `module_init()`); PROGBITS sections
+2. **Build the image.** `image_size` bytes are allocated in the kernel heap,
+   page aligned, and freed if the module cannot be loaded; PROGBITS sections
    are copied from the file and NOBITS ones (`.bss`) are left zeroed. This is
    why the image is *not* a byte copy of the file: `.bss` occupies space only
    in the flat layout.
@@ -154,8 +154,8 @@ files are written into `/lib/modules/` on the ext2 image by `debugfs`.
 
 ### Limitations
 
-- The module arena is a bump allocator with no free; unloaded module images
-  stay resident until reboot (documented behaviour of `module_unload`).
+- Unloaded module images stay resident until reboot (documented behaviour of
+  `module_unload`).
 - Relocations are limited to the flat 386 set; GOT/TLS-based code cannot be
   loaded.
 - Symbol resolution is by name against a fixed-size table; there is no

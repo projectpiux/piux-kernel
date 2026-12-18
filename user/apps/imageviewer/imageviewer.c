@@ -1,8 +1,8 @@
 #include <stdint.h>
 #include "imageviewer.h"
 #include "../../lib/api.h"
-#include "../../lib/png.h"
-#include "../../../kernel/fs/vfs.h"
+#include "../../lib/heap.h"
+#include "../../lib/image.h"
 
 /*
  * "Image Viewer": shows a PNG file scaled to fit the window. The File Manager
@@ -16,11 +16,7 @@
 #define IV_FILE_LIMIT    32
 #define IV_LISTING_LIMIT 2048
 #define IV_MAX_WIDTH     1920
-#define IV_MAX_HEIGHT    1080
 #define IV_BAND          32
-#define IV_INPUT_MAX     (2 * 1024 * 1024)
-/* Bump heap for the PNG decoder: file copy + inflated data + RGB pixels. */
-#define IV_HEAP_SIZE     (16 * 1024 * 1024)
 #define IV_FOOTER_H      26
 #define IV_PAD           8
 
@@ -30,13 +26,8 @@
 #define C_MUTED      0x9098A0u
 #define C_ERROR      0xFF8080u
 
-static uint8_t input_buffer[IV_INPUT_MAX];
-static uint8_t decode_heap[IV_HEAP_SIZE];
-static uint32_t band_pixels[IV_MAX_WIDTH * IV_BAND];
-
-static const uint8_t *pixels;       /* RGB, source_width * source_height * 3 */
-static int source_width;
-static int source_height;
+static image_t image;               /* RGB; no pixels while nothing is open */
+static uint32_t *band_pixels;       /* IV_MAX_WIDTH * IV_BAND, while the window is open */
 static char current_path[IV_PATH_LIMIT];
 static char message[96];
 static int message_error;
@@ -139,37 +130,13 @@ static void scan_folder(const char *folder, const char *base) {
 
 /* Decodes the file at path. On failure the image on screen is kept. */
 static int load_image(const char *path) {
-    int descriptor;
-    uint32_t total = 0;
-    int width = 0;
-    int height = 0;
-    uint8_t *decoded;
-
-    descriptor = user_open(path, VFS_O_READ);
-    if (descriptor < 0) { set_message("Could not open the file", 1); return -1; }
-    while (total < IV_INPUT_MAX) {
-        int count = user_read(descriptor, input_buffer + total, (int)(IV_INPUT_MAX - total));
-        if (count <= 0) break;
-        total += (uint32_t)count;
-    }
-    user_close(descriptor);
-    if (total == 0 || total >= IV_INPUT_MAX) {
-        set_message("File is empty or larger than 2 MB", 1);
-        return -1;
-    }
-
-    png_heap_set(decode_heap, IV_HEAP_SIZE);
-    decoded = png_decode(input_buffer, (int)total, &width, &height, 3);
-    if (!decoded) { set_message("Not a PNG image, or too large to decode", 1); return -1; }
-    if (width <= 0 || height <= 0 || width > IV_MAX_WIDTH || height > IV_MAX_HEIGHT) {
-        set_message("Image is larger than 1920x1080", 1);
-        return -1;
-    }
-    pixels = decoded;
-    source_width = width;
-    source_height = height;
+    image_t loaded;
+    image_status_t status = image_load(path, 3, &loaded);
+    set_message(image_status_text(status), status != IMAGE_OK);
+    if (status != IMAGE_OK) return -1;
+    image_free(&image);
+    image = loaded;
     text_copy(current_path, path, sizeof current_path);
-    set_message("", 0);
     return 0;
 }
 
@@ -205,16 +172,16 @@ static void draw_image(int x, int y, int width, int height) {
     int origin_x;
     int origin_y;
 
-    if (!pixels || width <= 0 || height <= 0) return;
+    if (!image.pixels || width <= 0 || height <= 0) return;
     if (width > IV_MAX_WIDTH) width = IV_MAX_WIDTH;
 
     /* Fit inside the area, keeping the aspect ratio. */
-    if ((uint32_t)source_width * (uint32_t)height > (uint32_t)source_height * (uint32_t)width) {
+    if ((uint32_t)image.width * (uint32_t)height > (uint32_t)image.height * (uint32_t)width) {
         draw_width = width;
-        draw_height = (int)((uint32_t)source_height * (uint32_t)width / (uint32_t)source_width);
+        draw_height = (int)((uint32_t)image.height * (uint32_t)width / (uint32_t)image.width);
     } else {
         draw_height = height;
-        draw_width = (int)((uint32_t)source_width * (uint32_t)height / (uint32_t)source_height);
+        draw_width = (int)((uint32_t)image.width * (uint32_t)height / (uint32_t)image.height);
     }
     if (draw_width < 1) draw_width = 1;
     if (draw_height < 1) draw_height = 1;
@@ -225,11 +192,11 @@ static void draw_image(int x, int y, int width, int height) {
         int band = draw_height - row;
         if (band > IV_BAND) band = IV_BAND;
         for (int line = 0; line < band; line++) {
-            uint32_t source_y = (uint32_t)(row + line) * (uint32_t)source_height / (uint32_t)draw_height;
-            const uint8_t *source_row = pixels + source_y * (uint32_t)source_width * 3u;
+            uint32_t source_y = (uint32_t)(row + line) * (uint32_t)image.height / (uint32_t)draw_height;
+            const uint8_t *source_row = image.pixels + source_y * (uint32_t)image.width * 3u;
             uint32_t *destination = band_pixels + line * draw_width;
             for (int column = 0; column < draw_width; column++) {
-                uint32_t source_x = (uint32_t)column * (uint32_t)source_width / (uint32_t)draw_width;
+                uint32_t source_x = (uint32_t)column * (uint32_t)image.width / (uint32_t)draw_width;
                 const uint8_t *pixel = source_row + source_x * 3u;
                 destination[column] = ((uint32_t)pixel[0] << 16) | ((uint32_t)pixel[1] << 8) | pixel[2];
             }
@@ -248,7 +215,7 @@ static void imageviewer_render(app_context_t *context) {
     char info[IV_PATH_LIMIT + 32];
 
     pixel_fill_rect(x, y, width, height, C_BACKGROUND);
-    if (pixels) {
+    if (image.pixels) {
         draw_image(x + IV_PAD, y + IV_PAD, width - 2 * IV_PAD, height - IV_FOOTER_H - 2 * IV_PAD);
     } else {
         pixel_draw_text(x + IV_PAD * 2, y + IV_PAD * 2, "No image open", C_TEXT);
@@ -259,7 +226,7 @@ static void imageviewer_render(app_context_t *context) {
     pixel_fill_rect(x, footer_y, width, IV_FOOTER_H, C_FOOTER);
     if (message[0]) {
         pixel_draw_text(x + IV_PAD, text_y, message, message_error ? C_ERROR : C_TEXT);
-    } else if (pixels) {
+    } else if (image.pixels) {
         char number[12];
         int value;
         int length = 0;
@@ -267,13 +234,13 @@ static void imageviewer_render(app_context_t *context) {
         info[0] = '\0';
         text_append(info, sizeof info, current_path);
         text_append(info, sizeof info, "  ");
-        value = source_width;
+        value = image.width;
         do { digits[length++] = (char)('0' + value % 10); value /= 10; } while (value);
         for (int i = 0; i < length; i++) number[i] = digits[length - 1 - i];
         number[length] = '\0';
         text_append(info, sizeof info, number);
         text_append(info, sizeof info, "x");
-        value = source_height; length = 0;
+        value = image.height; length = 0;
         do { digits[length++] = (char)('0' + value % 10); value /= 10; } while (value);
         for (int i = 0; i < length; i++) number[i] = digits[length - 1 - i];
         number[length] = '\0';
@@ -287,12 +254,8 @@ static void imageviewer_render(app_context_t *context) {
 }
 
 static int imageviewer_initialize(app_context_t *context) {
-    (void)context;
-    /* The decoded image lives in static memory, so a window closed and
-       reopened starts empty. */
-    pixels = 0;
-    source_width = 0;
-    source_height = 0;
+    band_pixels = user_malloc(IV_MAX_WIDTH * IV_BAND * 4);
+    if (!band_pixels) return -1;
     current_path[0] = '\0';
     message[0] = '\0';
     message_error = 0;
@@ -321,7 +284,9 @@ static int imageviewer_open_path(app_context_t *context, const char *path) {
 
 static void imageviewer_shutdown(app_context_t *context) {
     context->state = 0;
-    pixels = 0;
+    image_free(&image);
+    user_free(band_pixels);
+    band_pixels = 0;
 }
 
 const app_definition_t imageviewer_application = {

@@ -1,5 +1,6 @@
 #include "ata.h"
 #include "../core/io.h"
+#include "../core/timer.h"
 
 void ata_init(void) {
     outb(ATA_PRIMARY_CTRL, 0x02);
@@ -50,6 +51,9 @@ int ata_read_sectors(uint32_t lba, uint32_t count, uint8_t *buffer) {
                      : "d"(port)
                      : "memory");
         if (ata_wait_bsy() < 0) return -1;
+        /* System calls run with interrupts off, and the processor does all the
+           work here: without a break the clock and the mouse would be late. */
+        timer_let_interrupts_in();
     }
     return 0;
 }
@@ -76,6 +80,7 @@ int ata_write_sectors(uint32_t lba, uint32_t count, uint8_t *buffer) {
                      : "d"(port)
                      : "memory");
         if (ata_wait_bsy() < 0) return -1;
+        timer_let_interrupts_in();
     }
 
     outb(ATA_PRIMARY_IO + ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);

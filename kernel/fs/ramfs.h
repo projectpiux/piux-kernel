@@ -9,7 +9,7 @@
 
 typedef struct {
     char filename[RAMFS_MAX_FILENAME];
-    uint8_t data[RAMFS_MAX_FILESIZE];
+    uint8_t *data;              /* RAMFS_MAX_FILESIZE bytes, from the first write on */
     uint32_t size;
     int used;
 } ramfs_file_t;

@@ -50,6 +50,9 @@
 #define LOAD_OFFSET 256
 #define PAGE 4096
 
+/* Command line, longer than any line the Piux shell accepts. */
+#define ARGS_SIZE 512
+
 #define SRC_SIZE 262144
 #define NAMES_SIZE 262144
 #define STRS_SIZE 131072
@@ -2212,14 +2215,13 @@ int read_word(char *args, int p, char *dst) {
 }
 
 int main() {
-    char args[128];
+    char args[ARGS_SIZE];
     char word[256];
     int p = 0;
     int start;
     int stub_call;
-    mem_zero(args, 128);
-    sys_getargs(args);
-    args[127] = 0;
+    mem_zero(args, ARGS_SIZE);
+    sys_getargs_n(args, ARGS_SIZE);
     in_path[0] = 0;
     str_copy(out_path, "a.out");
     for (;;) {

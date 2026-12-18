@@ -40,13 +40,34 @@ CFLAGS   := $(ARCH_CFLAGS) -std=gnu11 -ffreestanding -fno-pic -fno-pie \
             -fno-stack-protector -nostdlib -Wall -Wextra \
             -Werror=implicit-function-declaration -O2 \
             -fno-asynchronous-unwind-tables -fno-unwind-tables
+# Header dependencies: each object gets a .d file next to it, included at the
+# end of this file, so editing a header rebuilds everything that uses it.
+CFLAGS   += -MMD -MP
+# Kernel and modules only: the x87/SSE registers always belong to the process
+# that ran last in ring 3 (kernel/core/fpu.c), so the compiler must not use them.
+KERNEL_CFLAGS := -mgeneral-regs-only
 # `make MEMTEST=1` builds a kernel that runs the memory manager self-test at
 # boot (kernel/core/memory_test.c) and logs the results on the serial port.
 ifeq ($(MEMTEST),1)
 CFLAGS   += -DPIUX_MEMTEST
 endif
+# For a debug or an experimental build. Everything a build writes stays in its
+# BUILD_DIR, so different builds (and their disks) can live side by side:
+#   make BUILD_DIR=build/debug EXTRA_CFLAGS="-g -O1"
+CFLAGS   += $(EXTRA_CFLAGS)
 ASFLAGS  := $(ARCH_ASFLAGS)
 LDFLAGS  := -T $(ARCH_DIR)/linker/kernel.ld -m $(ARCH_LD_TARGET) -nostdlib
+
+# make only compares dates. This file holds the flags of the last build in this
+# directory and is rewritten only when they change; every object depends on it,
+# so objects compiled with different flags never end up in the same binary.
+FLAGS_STAMP := $(ARCH_BUILD)/.flags
+BUILD_FLAGS := $(strip $(CC) $(CFLAGS))
+OLD_FLAGS   := $(strip $(file <$(FLAGS_STAMP)))
+ifneq ($(BUILD_FLAGS),$(OLD_FLAGS))
+$(shell mkdir -p $(ARCH_BUILD))
+$(file >$(FLAGS_STAMP),$(BUILD_FLAGS))
+endif
 
 KERNEL    := $(ARCH_BUILD)/kernel.elf
 ISO       := $(BUILD_DIR)/$(ARCH_NAME)/piux.iso
@@ -62,14 +83,14 @@ KERNEL_ASM_OBJS := $(patsubst kernel/%.asm,$(ARCH_BUILD)/kernel/%.o,$(KERNEL_ASM
 # Subsystems shipped as loadable modules (see kernel/module_abi.h).
 ARCH_BOOT_OBJ := $(ARCH_BUILD)/boot/bootx.o
 MODULES     := vfs commands net installer
-MODULE_FLAGS := $(CFLAGS) -fno-asynchronous-unwind-tables
+MODULE_FLAGS := $(CFLAGS) $(KERNEL_CFLAGS) -fno-asynchronous-unwind-tables
 MOD_DIR     := $(ARCH_BUILD)/modules
 MODULE_CORE_RELEASE := piux-1.0
 USER_DESKTOP_OBJS := $(patsubst user/desktop/%.c,$(ARCH_BUILD)/user/desktop/%.o,$(wildcard user/desktop/*.c))
 USER_APP_SOURCES := $(wildcard user/apps/*.c) $(wildcard user/apps/*/*.c)
 USER_APP_OBJS := $(patsubst user/apps/%.c,$(ARCH_BUILD)/user/apps/%.o,$(USER_APP_SOURCES))
 USER_API_OBJ := $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/mime.o
-PNG_OBJ := $(ARCH_BUILD)/user/lib/png.o
+PNG_OBJ := $(ARCH_BUILD)/user/lib/png.o $(ARCH_BUILD)/user/lib/image.o $(ARCH_BUILD)/user/lib/heap.o
 INIT_OBJ := $(ARCH_BUILD)/init/init.o $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 INITCTL_OBJ := $(ARCH_BUILD)/bin/initctl.o $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 # Coreutils are user-space ELFs installed in /usr/bin and found through PATH.
@@ -77,6 +98,7 @@ COREUTILS := ls cat echo touch mkdir setdisplay
 COREUTILS_ELFS := $(patsubst %,$(ARCH_BUILD)/user/coreutils/%.elf,$(COREUTILS))
 COREUTILS_OBJ := $(ARCH_BUILD)/user/lib/api.o $(ARCH_BUILD)/user/lib/pixelfont.o $(ARCH_BUILD)/user/lib/ustr.o
 USER_PROGRAMS := $(ARCH_BUILD)/user/hello.elf $(ARCH_BUILD)/user/isolation_test.elf \
+                 $(ARCH_BUILD)/user/process_test.elf \
                  $(ARCH_BUILD)/user/desktop.elf \
                  $(ARCH_BUILD)/user/cc.elf \
                  $(ARCH_BUILD)/init/init.elf $(ARCH_BUILD)/bin/initctl.elf \
@@ -107,7 +129,7 @@ $(ARCH_BOOT_OBJ): $(ARCH_DIR)/boot/bootx.asm
 
 $(ARCH_BUILD)/kernel/%.o: kernel/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(KERNEL_INCLUDES) -DPIUX_MODULE_RELEASE=\"$(MODULE_CORE_RELEASE)\" -c -o $@ $<
+	$(CC) $(CFLAGS) $(KERNEL_CFLAGS) $(KERNEL_INCLUDES) -DPIUX_MODULE_RELEASE=\"$(MODULE_CORE_RELEASE)\" -c -o $@ $<
 
 $(ARCH_BUILD)/kernel/%.o: kernel/%.asm
 	@mkdir -p $(dir $@)
@@ -143,7 +165,7 @@ $(MOD_DIR)/%.mod: FORCE
 	@mkdir -p $(dir $@)
 	@$(MAKE) --no-print-directory -f $(ARCH_DIR)/Makefile.mk PIUX_STAGE=$$(basename $@ .mod) _module-stage
 
-$(MOD_DIR)/vfs.mod.stage: kernel/fs/vfs.c kernel/fs/procfs.c $(wildcard kernel/*/*.h)
+$(MOD_DIR)/vfs.mod.stage: kernel/fs/vfs.c kernel/fs/procfs.c $(wildcard kernel/*/*.h) $(FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(MODULE_FLAGS) -DPIUX_MODULE_VFS -DPIUX_MODULE_VERSION=\"1.0.0\" \
 	  -DPIUX_MODULE_RELEASE=\"$(MODULE_CORE_RELEASE)\" $(KERNEL_INCLUDES) \
@@ -160,7 +182,7 @@ $(MOD_DIR)/commands.mod.stage: $(ARCH_BUILD)/modules/commands-src.stamp $(COMMAN
 	$(LD) -r -m $(ARCH_LD_TARGET) -o $(MOD_DIR)/commands.mod $(wildcard $(MOD_DIR)/commands/*.o)
 	@touch $@
 
-$(ARCH_BUILD)/modules/commands-src.stamp: $(COMMAND_SOURCES) $(wildcard kernel/*/*.h)
+$(ARCH_BUILD)/modules/commands-src.stamp: $(COMMAND_SOURCES) $(wildcard kernel/*/*.h) $(FLAGS_STAMP)
 	@mkdir -p $(MOD_DIR)/commands
 	@rm -f $(MOD_DIR)/commands/*.o
 	@for source in $(COMMAND_SOURCES); do \
@@ -235,6 +257,13 @@ $(ARCH_BUILD)/user/isolation_test.o: user/isolation_test.c
 $(ARCH_BUILD)/user/isolation_test.elf: $(ARCH_BUILD)/user/isolation_test.o user/user.ld
 	$(LD) -T user/user.ld -m $(ARCH_LD_TARGET) -nostdlib -o $@ $<
 
+$(ARCH_BUILD)/user/process_test.o: user/process_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(ARCH_BUILD)/user/process_test.elf: $(ARCH_BUILD)/user/process_test.o $(COREUTILS_OBJ) user/user.ld
+	$(LD) -T user/user.ld -m $(ARCH_LD_TARGET) -nostdlib -o $@ $< $(COREUTILS_OBJ)
+
 $(ARCH_BUILD)/user/desktop.elf: $(USER_DESKTOP_OBJS) $(USER_APP_OBJS) $(USER_API_OBJ) $(PNG_OBJ) $(CURSOR_OBJ) user/user.ld
 	$(LD) -T user/user.ld -m $(ARCH_LD_TARGET) -nostdlib -o $@ $(USER_DESKTOP_OBJS) $(USER_APP_OBJS) $(USER_API_OBJ) $(PNG_OBJ) $(CURSOR_OBJ)
 
@@ -291,6 +320,8 @@ install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES) $(FILEMANAGER_IC
 	debugfs -w -R "write $(ARCH_BUILD)/user/hello.elf /usr/bin/hello" $(DISK)
 	debugfs -w -R "rm /usr/bin/isolation-test" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write $(ARCH_BUILD)/user/isolation_test.elf /usr/bin/isolation-test" $(DISK)
+	debugfs -w -R "rm /usr/bin/process-test" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write $(ARCH_BUILD)/user/process_test.elf /usr/bin/process-test" $(DISK)
 	debugfs -w -R "mkdir /usr/include" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "mkdir /usr/share/cc" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "rm /usr/bin/cc" $(DISK) >/dev/null 2>&1 || true
@@ -299,6 +330,12 @@ install-user-programs: $(DISK) $(USER_PROGRAMS) $(MODULE_FILES) $(FILEMANAGER_IC
 	debugfs -w -R "write user/libc/piux.h /usr/include/piux.h" $(DISK)
 	debugfs -w -R "rm /usr/include/stdio.h" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write user/libc/stdio.h /usr/include/stdio.h" $(DISK)
+	for header in stdlib unistd; do \
+	  debugfs -w -R "rm /usr/include/$$header.h" $(DISK) >/dev/null 2>&1 || true; \
+	  debugfs -w -R "write user/libc/$$header.h /usr/include/$$header.h" $(DISK) || exit 1; \
+	done
+	debugfs -w -R "rm /usr/share/cc/heap_test.c" $(DISK) >/dev/null 2>&1 || true
+	debugfs -w -R "write user/cc/examples/heap_test.c /usr/share/cc/heap_test.c" $(DISK)
 	debugfs -w -R "rm /usr/share/cc/hello.c" $(DISK) >/dev/null 2>&1 || true
 	debugfs -w -R "write user/cc/examples/hello.c /usr/share/cc/hello.c" $(DISK)
 	debugfs -w -R "rm /usr/share/cc/calc.c" $(DISK) >/dev/null 2>&1 || true
@@ -375,9 +412,11 @@ $(CURSOR_RAW): kernel/logo/cur/arrow.png
 	@mkdir -p $(dir $@)
 	convert $< -resize 24x24! -depth 8 RGBA:$@
 
+# objcopy names the symbols after the path it is given: run from the directory of
+# the file, so that they are _binary_cursor_rgba_* in every BUILD_DIR.
 $(CURSOR_OBJ): $(CURSOR_RAW)
-	$(OBJCOPY) -I binary -O $(ARCH_OBJCOPY_TGT) -B $(ARCH_OBJCOPY_BFD) \
-	  --rename-section .data=.rodata,alloc,load,readonly,data,contents $< $@
+	cd $(dir $<) && $(OBJCOPY) -I binary -O $(ARCH_OBJCOPY_TGT) -B $(ARCH_OBJCOPY_BFD) \
+	  --rename-section .data=.rodata,alloc,load,readonly,data,contents $(notdir $<) $(notdir $@)
 
 $(BUILD_DIR)/icons/filemanager/%.png: user/images/filemanager/%.png
 	@mkdir -p $(dir $@)
@@ -406,13 +445,24 @@ $(DISK):
 run: $(ISO) install-user-programs
 	qemu-system-i386 -cdrom $(ISO) -drive file=$(DISK),format=raw,if=ide -device rtl8139,netdev=n0 -netdev user,id=n0 -m 512M -vga std -display gtk,zoom-to-fit=off
 
-debug: $(KERNEL)
+debug: $(ISO)
 	qemu-system-i386 -cdrom $(ISO) -m 512M -s -S &
 	gdb -ex "target remote :1234" -ex "symbol-file $(KERNEL)"
 
+$(KERNEL_OBJS) $(USER_DESKTOP_OBJS) $(USER_APP_OBJS) $(USER_API_OBJ) $(PNG_OBJ) \
+$(INIT_OBJ) $(INITCTL_OBJ) $(patsubst %,$(ARCH_BUILD)/user/coreutils/%.o,$(COREUTILS)) \
+$(ARCH_BUILD)/user/hello.o $(ARCH_BUILD)/user/isolation_test.o \
+$(ARCH_BUILD)/user/process_test.o $(ARCH_BUILD)/user/cc/cc.o: $(FLAGS_STAMP)
+
+# The empty recipe is required: make tries to rebuild included files, and the
+# built-in "%: %.mod" rule would reach the recursive module rule above.
+DEPENDENCIES := $(shell find $(ARCH_BUILD) -name '*.d' 2>/dev/null)
+$(DEPENDENCIES): ;
+-include $(DEPENDENCIES)
+
 # Removes the selected port's output only, so other ports are left untouched.
 clean:
-	rm -rf $(ARCH_BUILD) $(BUILD_DIR)/isodir $(DISK) $(CURSOR_RAW) $(CURSOR_OBJ)
+	rm -rf $(ARCH_BUILD) $(BUILD_DIR)/isodir $(BUILD_DIR)/icons $(DISK) $(CURSOR_RAW) $(CURSOR_OBJ)
 
 .PHONY: all iso run debug clean user-programs install-user-programs install-modules modules FORCE
 

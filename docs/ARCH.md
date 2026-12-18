@@ -47,8 +47,25 @@ build/
 └── .arch                 port used by the last build
 ```
 
-`fast-all.sh` honours `PIUX_ARCH` (default `x86`) and looks for the ISO in
-`build/$ARCH/piux.iso`.
+`fast-all.sh` honours `PIUX_ARCH` (default `x86`) and `BUILD_DIR` (default
+`build`), and looks for the ISO in `$BUILD_DIR/$ARCH/piux.iso`.
+
+### Several builds side by side
+
+Everything a build writes, disk image included, is under `BUILD_DIR`: a relative
+or an absolute path.
+
+```bash
+make                                                     # build/
+make BUILD_DIR=build-debug EXTRA_CFLAGS="-g -O1"         # debug build
+make BUILD_DIR=build-test MEMTEST=1                      # kernel with its self-test
+make BUILD_DIR=build-debug install-user-programs         # each has its own disk
+BUILD_DIR=build-debug ./fast-all.sh
+```
+
+Git ignores `build-*/`. `EXTRA_CFLAGS` is added after the standard flags. The flags
+of a build are recorded in `<BUILD_DIR>/<arch>/.flags`: when they change, what was
+compiled with the old ones is compiled again.
 
 ## What a port provides
 

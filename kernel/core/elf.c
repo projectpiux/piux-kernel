@@ -56,9 +56,10 @@ static int read_whole_file(const char *path) {
 }
 
 static int elf_load_segments(memory_address_space_t *address_space, uint32_t total,
-                             uint32_t *entry_point) {
+                             uint32_t *entry_point, uint32_t *image_end) {
     elf32_header_t *header = (elf32_header_t *)file_buffer;
     int entry_is_executable = 0;
+    *image_end = USER_SPACE_BASE;
     for (uint16_t index = 0; index < header->e_phnum; index++) {
         elf32_program_header_t *program = (elf32_program_header_t *)
             (file_buffer + header->e_phoff + index * header->e_phentsize);
@@ -71,7 +72,11 @@ static int elf_load_segments(memory_address_space_t *address_space, uint32_t tot
             program->p_vaddr + program->p_memsz < program->p_vaddr ||
             program->p_offset + program->p_filesz < program->p_offset ||
             program->p_offset + program->p_filesz > total ||
+            /* The stack is already mapped: a segment over it would share its pages. */
+            program->p_vaddr + program->p_memsz > USER_SPACE_TOP - USER_STACK_SIZE ||
             memory_user_map_into(address_space, program->p_vaddr, program->p_memsz, 1) < 0) return -1;
+        if (program->p_vaddr + program->p_memsz > *image_end)
+            *image_end = program->p_vaddr + program->p_memsz;
         if (memory_user_copy_into(address_space, program->p_vaddr,
                                   file_buffer + program->p_offset, program->p_filesz) < 0) return -1;
         {
@@ -119,7 +124,7 @@ static int elf_load_segments(memory_address_space_t *address_space, uint32_t tot
 }
 
 int elf_load_into(const memory_address_space_t *address_space, const char *path,
-                  uint32_t *entry_point) {
+                  uint32_t *entry_point, uint32_t *image_end) {
     int total;
     elf32_header_t *header;
     if (!address_space || !address_space->directory) return -1;
@@ -132,7 +137,8 @@ int elf_load_into(const memory_address_space_t *address_space, const char *path,
         header->e_machine != ELF_MACHINE_386 || header->e_phentsize < sizeof(elf32_program_header_t)) return -1;
     if (header->e_phoff > (uint32_t)total ||
         (uint32_t)header->e_phnum > ((uint32_t)total - header->e_phoff) / header->e_phentsize) return -1;
-    return elf_load_segments((memory_address_space_t *)address_space, (uint32_t)total, entry_point);
+    return elf_load_segments((memory_address_space_t *)address_space, (uint32_t)total,
+                             entry_point, image_end);
 }
 
 int elf_load(const char *path, uint32_t *entry_point) {

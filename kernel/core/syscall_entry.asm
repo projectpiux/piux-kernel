@@ -5,6 +5,7 @@ extern syscall_dispatch
 global syscall_entry
 
 syscall_entry:
+    cld                         ; the C ABI wants DF clear, ring 3 may set it
     pusha
     push ds
     push es

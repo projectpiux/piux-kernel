@@ -65,6 +65,19 @@ int user_getenv(const char *name, char *buffer, uint32_t capacity);
 int user_job_poll(uint32_t token, syscall_job_poll_t *poll);
 int user_setenv(const char *name, const char *value);
 
+/* Process heap. user_brk() moves the end of the heap and returns the resulting
+   one (compare it with the request; 0 only asks). user_sbrk() moves it by an
+   amount and returns the previous end, or USER_SBRK_FAILED. */
+#define USER_SBRK_FAILED ((void *)-1)
+uint32_t user_brk(uint32_t address);
+void *user_sbrk(int increment);
+
+/* Blocks for at least the given time, and little more if the CPU is free.
+   Returns 0, or the time left if the sleep was cut short. */
+int user_sleep_ms(uint32_t milliseconds);
+unsigned int user_sleep(unsigned int seconds);
+int user_usleep(unsigned int microseconds);
+
 void video_clear(void);
 void video_put_cell(int column, int row, char character, uint8_t color);
 void video_put_pixel(int x, int y, uint32_t color, uint8_t alpha);

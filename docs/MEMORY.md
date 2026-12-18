@@ -68,12 +68,20 @@ void pmm_free_frame(uint32_t address);
 Frames are handed out top-down. `free_cursor` remembers the highest bitmap
 word that can still hold a free frame, so a search skips the exhausted top of
 memory and costs O(1) amortised. Page directories, page tables and user pages
-(ELF segments, stacks) all come from here, and `memory_address_space_destroy()`
-returns them when a process is reaped.
+(ELF segments, stacks, heaps) all come from here.
+`memory_address_space_destroy()` returns them when a process ends, and
+`memory_user_unmap_into()` returns single pages when its heap shrinks.
+
+Process heaps must leave `MEMORY_KERNEL_RESERVE_FRAMES` (1 MiB) free, so that
+the kernel can still create processes when programs have taken all they could.
+`memory_heap_frames_available()` makes that check. Starting a program is not
+restricted: its size is fixed, and the desktop needs nearly all of a 64 MiB
+machine.
 
 The exported counters `system_memory_total_kb`, `_free_kb` and `_used_kb`
 are refreshed on every allocation and free. `/proc/meminfo` (`MemTotal`,
-`MemFree`, `MemUsed`), `top` and `SYS_SYSTEM_INFO` therefore show live values.
+`MemFree`, `MemUsed`, and `KernelHeap`, `KernelHeapFree`, `KernelBlocks` for the
+kernel heap), `top` and `SYS_SYSTEM_INFO` therefore show live values.
 "Used" counts everything that is not free: kernel image, heap, page tables,
 processes and reserved holes such as the user window.
 
@@ -128,9 +136,15 @@ sections.
 
 ### Users
 
-Today the only `kmalloc()` caller in the core is the module loader: a 4 MiB
-page-aligned arena allocated once by `module_init()`. `kmalloc` and `kfree`
-are also exported to modules through the kernel symbol table.
+- The module loader: one page-aligned block for each module, as large as its
+  image.
+- The video back buffer, as large as the current mode (3.5 MiB at 1280x720). It
+  is replaced when the resolution changes.
+- The RAM filesystem: 8 KiB for each file that has been written.
+- Processes: the structure, the 8 KiB kernel stack, the arguments and the
+  environment of each one (see `docs/PROCESS.md`). This is what makes the heap
+  grow and shrink while the system runs.
+- Modules, through the exported `kmalloc` and `kfree`.
 
 ## Testing
 
@@ -138,8 +152,9 @@ are also exported to modules through the kernel symbol table.
 make BUILD_DIR=build/memtest MEMTEST=1   # kernel that runs memory_selftest() at boot
 ```
 
-Use a separate `BUILD_DIR` (or `make clean` before and after): make does not
-rebuild objects when only the flags change.
+A separate `BUILD_DIR` keeps the standard kernel as it is. In the same directory
+make notices that the flags have changed and rebuilds the objects
+(`docs/ARCH.md`).
 
 The self-test runs after the modules are loaded and before init starts. It
 logs on the console and on COM1 (`-serial file:memtest.log` in QEMU) and ends
@@ -160,12 +175,33 @@ first.
 ## Limits
 
 - 32-bit physical addresses only (no PAE): RAM above 4 GiB is ignored.
-- The kernel BSS is about 16.6 MiB (4 MiB of identity page tables, 8 MiB of
-  video back buffer, 2 MiB RAM filesystem) and sits in RAM permanently.
+- The kernel BSS is about 5.2 MiB, 4 of which are the identity page tables for
+  the whole 4 GiB, and sits in RAM permanently.
 - The heap must be physically contiguous above the kernel. Once single-frame
   allocations reach it from the top, it can no longer grow.
   It also stops below the user window, so it can never exceed about 2 GiB.
 - The user window is fixed at 64 MiB per process. User pages are mapped
   eagerly (no demand paging or copy-on-write), so a program's whole BSS is
   allocated and cleared at load time.
-- Unloaded module images stay in the module arena (see `docs/MODULES.md`).
+- Unloaded module images stay in the heap (see `docs/MODULES.md`).
+
+## Memory of the running system
+
+With the desktop and the Terminal open at 1280x720 (`/proc/meminfo`):
+
+| RAM | free with static buffers | free now |
+|---|---|---|
+| 64 MiB | 0.3 MiB | 52.0 MiB |
+| 128 MiB | 64.3 MiB | 116.0 MiB |
+| 512 MiB | 448.3 MiB | 500.0 MiB |
+
+The difference does not depend on the RAM: 43 MiB of buffers for PNG images in
+the BSS of the desktop, which were there also when no image was open, and 10 MiB
+reserved by the kernel (back buffer for 1920x1080 in every mode, module arena,
+RAM filesystem).
+
+The desktop now takes memory when an image is opened and gives it back when the
+window is closed. A background takes the size of the screen, 3 bytes per pixel:
+2.8 MiB at 1280x720. The images of 1920x1080 need up to 25 MiB for the moment of
+the decoding; if it is not there the image is refused with a message, and the
+desktop goes on.

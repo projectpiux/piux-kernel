@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /*
- * Kernel crash registers captured by the exception stubs in
+ * Registers at the moment of a processor exception, captured by the stubs in
  * kernel/core/panic_entry.asm before any C code runs. The field order is
  * mirrored by the stub, keep the two in sync.
  */
@@ -24,5 +24,8 @@ void kernel_panic(const panic_frame_t *frame, const char *message) __attribute__
 
 /* Same effect, for C code that detects a fatal condition by itself. */
 void kernel_panic_msg(const char *message) __attribute__((noreturn));
+
+/* "Page Fault", "Divide Error"... */
+const char *exception_name(uint32_t vector);
 
 #endif

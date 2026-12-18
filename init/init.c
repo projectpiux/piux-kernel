@@ -57,7 +57,14 @@ typedef struct {
     service_state_t state;
     int pid;
     int exit_status;
+    uint32_t started;           /* timer ticks */
+    int short_runs;             /* consecutive runs shorter than RESPAWN_MIN_TICKS */
 } service_t;
+
+/* A program that ends this soon, this many times in a row, is not started again:
+   it would only fill the screen and the log. The timer runs at 100 Hz. */
+#define RESPAWN_MIN_TICKS 1000
+#define RESPAWN_MAX_SHORT_RUNS 5
 
 static service_t services[SERVICE_MAX];
 static int service_count;
@@ -74,6 +81,13 @@ static void puts_text(const char *text) {
 static void puts_line(const char *text) {
     puts_text(text);
     user_write("\n", 1);
+}
+
+static uint32_t ticks_now(void) {
+    syscall_display_info_t info;
+    info.ticks = 0;
+    user_display_query(&info);
+    return info.ticks;
 }
 
 static void puts_number(int value) {
@@ -147,15 +161,17 @@ static void run_startup_entries(void) {
     }
 }
 
-static void respawn_startup_process(int pid) {
-    for (int index = 0; index < startup_count; index++) {
-        if (startup_pids[index] != pid) continue;
-        puts_text("[ OK ] Restarted ");
-        puts_text(startup_entries[index]);
-        user_write("\n", 1);
-        startup_pids[index] = user_spawn(startup_paths[index], 0);
-        return;
-    }
+/* Accounts the end of a startup program; returns 0 when it is not worth starting
+   it again. */
+static int worth_restarting(service_t *service) {
+    if (ticks_now() - service->started >= RESPAWN_MIN_TICKS) service->short_runs = 0;
+    else service->short_runs++;
+    return service->short_runs < RESPAWN_MAX_SHORT_RUNS;
+}
+
+static int startup_programs_running(void) {
+    for (int index = 0; index < startup_count; index++) if (startup_pids[index] > 0) return 1;
+    return 0;
 }
 
 static void parse_config(const char *path) {
@@ -250,6 +266,7 @@ static int start_service(service_t *service) {
     int pid = user_spawn(service->exec, 0);
     if (pid < 0) return IPC_EIO;
     service->pid = pid;
+    service->started = ticks_now();
     service->state = SERVICE_RUNNING;
     return IPC_OK;
 }
@@ -373,7 +390,6 @@ int init_main(void) {
         int exited = user_wait_nonblocking(&status);
         if (exited > 0) {
             if (status == PIUX_EXIT_TO_RECOVERY_SHELL) user_exit(0);
-            int respawned = 0;
             puts_text("[ WARN ] process pid=");
             puts_number(exited);
             puts_text(" exited status=");
@@ -385,20 +401,26 @@ int init_main(void) {
                     service->state = SERVICE_EXITED;
                     service->exit_status = status;
                     for (int s = 0; s < startup_count; s++) {
-                        if (startup_pids[s] == exited) {
-                            puts_text("[ OK ] Restarted ");
+                        if (startup_pids[s] != exited) continue;
+                        if (!worth_restarting(service)) {
+                            puts_text("[ FAILED ] ");
                             puts_text(service->name);
-                            user_write("\n", 1);
-                            start_service(service);
-                            startup_pids[s] = service->pid;
-                            respawned = 1;
+                            puts_line(" keeps ending right after its start: giving up");
+                            startup_pids[s] = 0;
+                            /* Nothing left to show: the recovery shell can help. */
+                            if (!startup_programs_running()) user_exit(0);
                             break;
                         }
+                        puts_text("[ OK ] Restarted ");
+                        puts_text(service->name);
+                        user_write("\n", 1);
+                        start_service(service);
+                        startup_pids[s] = service->pid;
+                        break;
                     }
                     break;
                 }
             }
-            (void)respawned;
             continue;
         }
         if (user_ipc_recv(&message) == 0) {

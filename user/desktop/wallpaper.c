@@ -1,47 +1,28 @@
 #include <stdint.h>
 #include "wallpaper.h"
 #include "../lib/api.h"
-#include "../lib/png.h"
+#include "../lib/heap.h"
+#include "../lib/image.h"
 #include "../../kernel/fs/vfs.h"
 
 /*
- * Desktop background.  The PNG file is decoded once into a static heap and
- * the pixel pointer is kept until the next load.  Every screen row is
- * produced from the decoded pixels; a rectangle is drawn in bands with
- * video_restore_region (32-bit pixels 0x00RRGGBB, row stride = width).
+ * Desktop background. The PNG file is decoded once, when it is chosen, and kept
+ * as RGB pixels at the size of the screen: not at its own size, which can need
+ * more memory and shows nothing more. If the resolution changes the file is read
+ * again. A rectangle is drawn in bands with video_restore_region (32-bit pixels
+ * 0x00RRGGBB, row stride = width).
  */
 
-#define WALLPAPER_MAX_WIDTH   1920
-#define WALLPAPER_MAX_HEIGHT  1080
 #define WALLPAPER_BAND        32
-#define WALLPAPER_CHUNK       65536
 #define PATH_LIMIT            256
 #define CONFIG_DIRECTORY      "piux"
 #define CONFIG_NAME           "wallpaper.conf"
 
-/* PNG input file read from disk — large enough for any wallpaper PNG. */
-#define PNG_INPUT_MAX  (2 * 1024 * 1024)
-/* Bump heap for stb_image: covers IDAT + decompressed IDAT + pixel buffer
-   + format-conversion buffer for the largest supported image (1920×1080). */
-#define PNG_HEAP_SIZE  (22 * 1024 * 1024)
-
-static uint8_t png_input[PNG_INPUT_MAX];
-static uint8_t png_heap[PNG_HEAP_SIZE];
-
-static const uint8_t *pixels;
-static int source_width;
-static int source_height;
-static int loaded;
+static uint8_t *pixels;         /* 0 when the background is the gradient */
+static uint32_t *band_pixels;   /* one band, as wide as the screen */
+static int pixels_width;
+static int pixels_height;
 static char loaded_path[WALLPAPER_PATH_SIZE];
-
-/* Source column and row for every screen column and row, rebuilt when the
-   screen size changes. */
-static int map_width;
-static int map_height;
-static int x_map[WALLPAPER_MAX_WIDTH];
-static int y_map[WALLPAPER_MAX_HEIGHT];
-
-static uint32_t band_pixels[WALLPAPER_MAX_WIDTH * WALLPAPER_BAND];
 
 /* ---- small string helpers (no C library in user space) ---- */
 
@@ -81,123 +62,118 @@ static int append_text(char *destination, int capacity, const char *source) {
     return 0;
 }
 
-/* ---- loading and mapping ---- */
+/* ---- loading ---- */
 
-int wallpaper_load(const char *path) {
-    int descriptor;
-    uint32_t total = 0;
-    int width = 0;
-    int height = 0;
-    uint8_t *decoded;
-
-    if (!path || !path[0]) {
-        loaded = 0;
-        loaded_path[0] = '\0';
-        map_width = 0;
-        map_height = 0;
-        return 0;
-    }
-    /* Skip disk read if the same file is already in memory. */
-    if (loaded && text_equal(loaded_path, path)) return 0;
-
-    loaded = 0;
+static void release(void) {
+    user_free(band_pixels);
+    user_free(pixels);
+    band_pixels = 0;
+    pixels = 0;
     loaded_path[0] = '\0';
-    map_width = 0;
-    map_height = 0;
+}
 
-    descriptor = user_open(path, VFS_O_READ);
-    if (descriptor < 0) return -1;
-    while (total < PNG_INPUT_MAX) {
-        uint32_t want = PNG_INPUT_MAX - total;
-        int count;
-        if (want > WALLPAPER_CHUNK) want = WALLPAPER_CHUNK;
-        count = user_read(descriptor, png_input + total, (int)want);
-        if (count <= 0) break;
-        total += (uint32_t)count;
+/* Makes room for an image of the size of the screen. What is there already is
+   kept if it has the right size. */
+static int reserve(int width, int height) {
+    if (pixels && pixels_width == width && pixels_height == height) return 0;
+    release();
+    pixels = user_malloc((uint32_t)width * (uint32_t)height * 3u);
+    band_pixels = user_malloc((uint32_t)width * WALLPAPER_BAND * 4u);
+    if (!pixels || !band_pixels) {
+        release();
+        return -1;
     }
-    user_close(descriptor);
-    if (total == 0 || total >= PNG_INPUT_MAX) return -1;
-
-    png_heap_set(png_heap, PNG_HEAP_SIZE);
-    decoded = png_decode(png_input, (int)total, &width, &height, 3);
-    if (!decoded) return -1;
-    if (width <= 0 || height <= 0 ||
-        width > WALLPAPER_MAX_WIDTH || height > WALLPAPER_MAX_HEIGHT) return -1;
-
-    pixels = decoded;
-    source_width = width;
-    source_height = height;
-    copy_text(loaded_path, path, WALLPAPER_PATH_SIZE);
-    loaded = 1;
+    pixels_width = width;
+    pixels_height = height;
     return 0;
-}
-
-int wallpaper_change(const char *path) {
-    char previous[WALLPAPER_PATH_SIZE];
-    copy_text(previous, loaded_path, sizeof previous);
-    if (wallpaper_load(path) == 0) return 0;
-    /* Keep the background that was on screen. */
-    if (previous[0]) wallpaper_load(previous);
-    return -1;
-}
-
-const char *wallpaper_path(void) {
-    return loaded ? loaded_path : "";
 }
 
 /* Cover mapping: the largest window with the screen's aspect ratio is taken
    from the centre of the image and stretched to the screen. */
-static void build_maps(int screen_width, int screen_height) {
+static void scale_to_screen(const image_t *image) {
     int window_width;
     int window_height;
     int origin_x;
     int origin_y;
+    uint8_t *destination = pixels;
 
-    if ((uint32_t)source_width * (uint32_t)screen_height > (uint32_t)source_height * (uint32_t)screen_width) {
-        window_height = source_height;
-        window_width = source_height * screen_width / screen_height;
+    if ((uint32_t)image->width * (uint32_t)pixels_height > (uint32_t)image->height * (uint32_t)pixels_width) {
+        window_height = image->height;
+        window_width = image->height * pixels_width / pixels_height;
     } else {
-        window_width = source_width;
-        window_height = source_width * screen_height / screen_width;
+        window_width = image->width;
+        window_height = image->width * pixels_height / pixels_width;
     }
     if (window_width <= 0) window_width = 1;
     if (window_height <= 0) window_height = 1;
-    origin_x = (source_width - window_width) / 2;
-    origin_y = (source_height - window_height) / 2;
+    origin_x = (image->width - window_width) / 2;
+    origin_y = (image->height - window_height) / 2;
 
-    for (int column = 0; column < screen_width; column++)
-        x_map[column] = origin_x + column * window_width / screen_width;
-    for (int row = 0; row < screen_height; row++)
-        y_map[row] = origin_y + row * window_height / screen_height;
-    map_width = screen_width;
-    map_height = screen_height;
+    for (int row = 0; row < pixels_height; row++) {
+        const uint8_t *source_row = image->pixels +
+            (uint32_t)(origin_y + row * window_height / pixels_height) * (uint32_t)image->width * 3u;
+        for (int column = 0; column < pixels_width; column++) {
+            const uint8_t *source = source_row + (uint32_t)(origin_x + column * window_width / pixels_width) * 3u;
+            *destination++ = source[0];
+            *destination++ = source[1];
+            *destination++ = source[2];
+        }
+    }
+}
+
+/* Reads the file for the present size of the screen. On failure the background
+   stays as it was. */
+static int load_for_screen(const char *path) {
+    int had_pixels = pixels != 0;
+    char wanted[WALLPAPER_PATH_SIZE];
+    image_t image;
+    if (video_pixel_width <= 0 || video_pixel_height <= 0) return -1;
+    copy_text(wanted, path, sizeof wanted);         /* it may be loaded_path */
+    /* First, so that it is below the memory that the decoding gives back. */
+    if (reserve(video_pixel_width, video_pixel_height) < 0) return -1;
+    if (image_load(wanted, 3, &image) != IMAGE_OK) {
+        if (!had_pixels || !loaded_path[0]) release();
+        return -1;
+    }
+    scale_to_screen(&image);
+    image_free(&image);
+    copy_text(loaded_path, wanted, sizeof loaded_path);
+    return 0;
+}
+
+int wallpaper_load(const char *path) {
+    if (!path || !path[0]) {
+        release();
+        return 0;
+    }
+    /* Skip the disk read if the same file is already in memory. */
+    if (pixels && text_equal(loaded_path, path)) return 0;
+    return load_for_screen(path);
+}
+
+const char *wallpaper_path(void) {
+    return loaded_path;
 }
 
 int wallpaper_draw(int x, int y, int width, int height) {
-    int screen_width = video_pixel_width;
-    int screen_height = video_pixel_height;
-
-    if (!loaded || screen_width <= 0 || screen_height <= 0 ||
-        screen_width > WALLPAPER_MAX_WIDTH || screen_height > WALLPAPER_MAX_HEIGHT) return -1;
+    if (!pixels) return -1;
+    if ((pixels_width != video_pixel_width || pixels_height != video_pixel_height) &&
+        load_for_screen(loaded_path) < 0) return -1;
 
     if (x < 0) { width += x; x = 0; }
     if (y < 0) { height += y; y = 0; }
-    if (x + width > screen_width) width = screen_width - x;
-    if (y + height > screen_height) height = screen_height - y;
+    if (x + width > pixels_width) width = pixels_width - x;
+    if (y + height > pixels_height) height = pixels_height - y;
     if (width <= 0 || height <= 0) return 0;
-
-    if (map_width != screen_width || map_height != screen_height) build_maps(screen_width, screen_height);
 
     for (int row = y; row < y + height; row += WALLPAPER_BAND) {
         int band = y + height - row;
         if (band > WALLPAPER_BAND) band = WALLPAPER_BAND;
         for (int line = 0; line < band; line++) {
-            const uint8_t *source_row = pixels + (uint32_t)y_map[row + line] * (uint32_t)source_width * 3u;
+            const uint8_t *source = pixels + ((uint32_t)(row + line) * (uint32_t)pixels_width + (uint32_t)x) * 3u;
             uint32_t *destination = band_pixels + line * width;
-            for (int column = 0; column < width; column++) {
-                const uint8_t *pixel = source_row + (uint32_t)x_map[x + column] * 3u;
-                destination[column] = ((uint32_t)pixel[0] << 16) | ((uint32_t)pixel[1] << 8) | pixel[2];
-            }
+            for (int column = 0; column < width; column++, source += 3)
+                destination[column] = ((uint32_t)source[0] << 16) | ((uint32_t)source[1] << 8) | source[2];
         }
         video_restore_region(x, row, width, band, (const uint8_t *)band_pixels);
     }

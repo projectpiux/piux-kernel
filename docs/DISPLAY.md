@@ -15,12 +15,15 @@ This document describes how Piux selects and changes its video mode, the
   through ports `0x1CE`/`0x1CF`. `bga_set_mode()` writes the registers, reads
   them back and restores the previous mode on mismatch. Any other device uses
   the `generic-linear-fb` driver, which cannot change the mode.
-- **Back buffer.** The shadow buffer is a static 1920x1080x32 array, so every
-  supported mode fits and drawing always goes through the same present path.
-- **Interrupts and timer.** The PIT runs at 100 Hz (`kernel/core/timer.c`,
-  `timer_init(100)`). The timer tick is the only time base the kernel exposes.
-  System calls use an interrupt gate (`0xEE`), so interrupts are disabled inside
-  the kernel side of a syscall: a syscall must never wait for a tick.
+- **Back buffer.** It is allocated in the kernel heap with the size of the mode.
+  `video_set_mode()` allocates the new one before it touches the hardware: if
+  there is no memory the mode is refused and the screen stays as it is. Before
+  `video_backbuffer_init()`, which runs right after the memory manager, drawing
+  goes straight to the screen.
+- **Interrupts and timer.** A tick is 10 ms of the kernel clock
+  (`docs/PROCESS.md`). System calls use an interrupt gate (`0xEE`), so interrupts
+  are disabled inside the kernel side of a syscall: a syscall must never wait for
+  a tick.
 - **Filesystem.** `/etc/xdg/piux/display` lives on the ext2 root. `ext2_write_file()`
   refuses to shrink a file, so the record has a fixed size (see below).
 - **Desktop.** PDE (`user/desktop/desktop.c`) and the Terminal read the

@@ -7,7 +7,10 @@ extern outb
 extern mouse_irq_handler
 global timer_entry
 global mouse_entry
+; Ring 3 may enter with the direction flag set; the C code below relies on it
+; being clear (the iret frame gives the flag back to the interrupted code).
 timer_entry:
+    cld
     pusha
     push ds
     push es
@@ -33,6 +36,7 @@ timer_entry:
     iretd
 
 mouse_entry:
+    cld
     pusha
     push ds
     push es
@@ -55,7 +59,26 @@ mouse_entry:
     out dx, al
     popa
     iretd
-    mov ax, 0x10
-    mov ds, ax
-    mov es, ax
-    mov fs, ax
+
+; The keyboard only wakes the processor up. The byte stays in the controller: the
+; code that waits for a key reads it, and the port is shared with the mouse.
+global keyboard_entry
+keyboard_entry:
+    push eax
+    mov al, 0x20
+    out 0x20, al
+    pop eax
+    iretd
+
+; Spurious interrupts (line 7 of an 8259) are not in service, so they get no end
+; of interrupt. The master did see a real request on its line 2 for a spurious
+; one of the slave.
+global irq_spurious_master_entry
+global irq_spurious_slave_entry
+irq_spurious_slave_entry:
+    push eax
+    mov al, 0x20
+    out 0x20, al
+    pop eax
+irq_spurious_master_entry:
+    iretd

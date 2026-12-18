@@ -9,6 +9,7 @@
 #include "process.h"
 #include "memory.h"
 #include "gdt.h"
+#include "fpu.h"
 #include "timer.h"
 #include "auth.h"
 #include "../video/video.h"
@@ -604,9 +605,9 @@ static int shell_start_program(const char *name, const char *path, const char *a
                                uint32_t flags, void (*puts)(const char *)) {
     uint32_t token;
     int pid;
-    if (shell_text_length(arguments) >= PROCESS_ARGS_SIZE) {
+    if (shell_text_length(arguments) >= PROCESS_ARGS_MAX) {
         puts(name);
-        puts(": arguments too long (at most 127 bytes)\n");
+        puts(": arguments too long (at most 4095 bytes)\n");
         return -1;
     }
     if (!file_has_elf_magic(path)) {
@@ -1043,6 +1044,7 @@ static void recovery_shell(void) {
         vga_log_warn("shutting down scheduler for recovery shell");
         process_disable_scheduler();
     }
+    syscall_close_frame();
     vga_puts("\nType 'help' for essential commands explaination use.\n\n");
     shell();
     for (;;) asm volatile ("hlt");
@@ -1089,8 +1091,10 @@ void kernel_main(uint32_t magic, uint32_t addr) {
     vga_log_info("clear done");
 
     memory_init(magic, addr);
+    video_backbuffer_init();
     vga_log_info("memory init done");
     gdt_init();
+    fpu_init();
     ramfs_init();
     ext2_mount();
     vga_log_info("ext2 mounted=%d", ext2_is_mounted());
@@ -1102,7 +1106,8 @@ void kernel_main(uint32_t magic, uint32_t addr) {
     core_services_init();
     process_init();
     syscall_init();
-    timer_init(100);
+    timer_init();
+    keyboard_init();
     load_kernel_modules();
 #ifdef PIUX_MEMTEST
     memory_selftest();

@@ -11,7 +11,8 @@
  * arguments arrive as one string, exactly as typed after the command name.
  */
 
-#define COREUTILS_ARGS_SIZE 128
+/* As long as the longest line the kernel shell runs. */
+#define COREUTILS_ARGS_SIZE 256
 
 static inline void put_text(const char *text) {
     user_write(text, (int)u_strlen(text));

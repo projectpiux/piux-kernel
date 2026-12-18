@@ -4,8 +4,16 @@
 #include <stdint.h>
 #include "process.h"
 
-int process_context_save(process_context_t *context);
-void process_context_restore(uint32_t *kernel_esp, int value) __attribute__((noreturn));
-void process_kernel_to_user(process_t *process) __attribute__((noreturn));
+/*
+ * Kernel context switch primitives (context.asm, switch.asm).
+ *
+ * process_context_save() works like setjmp(): it returns 0 when it saves and 1
+ * when process_context_restore() resumes the context later. returns_twice tells
+ * the compiler, which otherwise may reuse stack slots that are still needed on
+ * the second return.
+ */
+int process_context_save(process_context_t *context) __attribute__((returns_twice));
+void process_context_restore(process_context_t *context) __attribute__((noreturn));
+void process_enter_user_mode(void *entry) __attribute__((noreturn));
 
 #endif

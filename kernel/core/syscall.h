@@ -31,6 +31,8 @@ enum {
     SYS_SPAWN = 24,
     SYS_WAIT = 25,
     SYS_IPC = 26,
+    /* Copies the arguments into EBX, at most ECX bytes with the final NUL (0
+       means 128). With both 0 it returns their length instead. */
     SYS_GETARGS = 27,
     SYS_LISTDIR = 28,
     SYS_MKDIR = 29,
@@ -41,7 +43,15 @@ enum {
     SYS_DISPLAY_SET = 34,
     SYS_UNLINK = 35,
     SYS_RMDIR = 36,
-    SYS_RENAME = 37
+    SYS_RENAME = 37,
+    /* Moves the end of the process heap (the break) to EBX and returns the
+       resulting break. A request that cannot be satisfied, 0 included, changes
+       nothing and returns the current break: the caller compares. Addresses
+       have the top bit set, so the result must not be tested as "negative". */
+    SYS_BRK = 38,
+    /* Blocks the caller for at least EBX milliseconds. Returns 0, or the
+       milliseconds left if something other than the timer ended the sleep. */
+    SYS_SLEEP = 39
 };
 
 /* SYS_DISPLAY_QUERY fills this structure. Refresh rates are a software present
@@ -210,6 +220,12 @@ typedef struct {
 
 void syscall_init(void);
 void syscall_dispatch(syscall_registers_t *registers);
+
+/* The screen: which process drew the last frame, and the end of a frame left
+   open by a program that did not get to present it. */
+int syscall_owns_screen(int pid);
+void syscall_close_frame(void);
+void syscall_release_owned_by(int pid);
 
 static inline int syscall_invoke(uint32_t number, uint32_t argument_one,
                                  uint32_t argument_two, uint32_t argument_three) {

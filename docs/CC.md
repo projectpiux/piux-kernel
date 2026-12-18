@@ -9,7 +9,7 @@ cc input.c -o output     # default output: a.out
 ```
 
 The shell starts `cc` from `/usr/bin` like any program. Arguments are passed as
-one string of at most 127 bytes.
+one string; `cc` reads up to 511 bytes of it, and the shell passes at most 255.
 
 ## Language
 
@@ -109,17 +109,21 @@ int sum(int count, ...) {
 
 ## Program layout
 
-The executable is `ET_EXEC` for i386, with three segments:
+The executable is `ET_EXEC` for i386, with up to four segments:
 
 | Segment | Address | Contents |
 |---------|---------|----------|
 | code | `0x80000000` | ELF header, startup stub, functions |
 | strings | `0x81000000` | string literals (read-only) |
-| globals | `0x82000000` | global variables (zero-filled) |
+| globals | `0x82000000` | initialized global variables |
+| zeroed globals | `0x83000000` | the other global variables; the heap starts after them |
 
 The stub calls `main`, then exits with its return value (syscall 8).
-Arguments are not passed to `main`: read them with `__syscall(27, buf, 0, 0)`,
-which fills a buffer of 128 bytes.
+Arguments are not passed to `main`: read them with `sys_getargs_n(buf, size)`
+from `piux.h`, that is `__syscall(27, buf, size, 0)`. With size 0 the kernel
+copies at most 128 bytes, as it did before the size existed.
+
+The heap ends 64 KiB below the stack, so a program has about 15 MiB of it.
 
 ## The C library: `piux.h`
 
@@ -136,10 +140,41 @@ int main() {
 ```
 
 It provides: `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_unlink`,
-`sys_getargs`, `sys_exit`; `str_len`, `str_eq`, `str_copy`, `mem_copy`,
-`mem_zero`; `write_all`, `put_str`, `put_char`, `put_int`; `alloc` (a bump
-allocator over a 1 MiB array, never freed); `read_file`, `write_file`.
+`sys_getargs`, `sys_getargs_n`, `sys_brk`, `sys_sleep`, `sys_exit`; `str_len`,
+`str_eq`, `str_copy`, `mem_copy`, `mem_zero`; `write_all`, `put_str`,
+`put_char`, `put_int`; `alloc`; `read_file`, `write_file`.
 Constants: `PX_READ`, `PX_WRITE`, `PX_CREATE` for `sys_open` flags.
+
+`alloc(n)` returns memory that is never freed. When there is no more it prints
+`out of memory` and ends the program with status 1. It takes the memory from the kernel as it goes (`SYS_BRK`, 64 KiB at a
+time), so a program that does not use it pays nothing.
+
+## Dynamic memory and time: `stdlib.h`, `unistd.h`
+
+```c
+#include <stdlib.h>
+#include <unistd.h>
+
+int main() {
+    char *buffer = malloc(100000);
+    if (buffer == 0) return 1;
+    buffer = realloc(buffer, 200000);
+    free(buffer);
+    sleep(1);                 /* seconds; usleep() takes microseconds */
+    return 0;
+}
+```
+
+- `malloc`, `calloc`, `realloc` and `free` merge free neighbours and give the
+  end of the heap back to the kernel when 128 KiB or more of it are free.
+  They return 0 when memory is exhausted. Pointers are `char *`.
+- `sbrk(n)` moves the end of the heap and returns the old one, or -1; `brk(end)`
+  returns 0 or -1. They can be mixed with `alloc` and `malloc`, which notice that
+  the break has moved.
+- `sleep` and `usleep` block the program without using the CPU. `usleep` counts
+  whole milliseconds, rounding up.
+
+`/usr/share/cc/heap_test.c` exercises all of them.
 
 ## Notes on the file system
 
@@ -162,6 +197,6 @@ writes the new one in a single call. Build the output in memory first.
 - `user/libc/start.S`: startup and syscall gate for the gcc build only.
 - `user/cc/examples/`: example programs installed with the system.
 - `user/cc/host/host_sys.c`: test-only syscall translation to run `cc` on
-  Linux (`gcc -m32 -std=gnu11 -fwrapv -fno-builtin -I user/libc user/cc/cc.c
-  user/cc/host/host_sys.c`). Programs built this way do not run on Linux: they
+  Linux (`gcc -m32 -std=gnu11 -fwrapv -fno-builtin -Wno-int-conversion -iquote
+  user/libc user/cc/cc.c user/cc/host/host_sys.c`). Programs built this way do not run on Linux: they
   use the Piux syscall numbers.

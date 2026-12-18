@@ -10,11 +10,14 @@ echo "This script speeds up the process of cleaning, compiling, creating images 
 echo "v1.0.0"
 
 ARCH="${PIUX_ARCH:-x86}"
-DISK="build/ext2.img"
-ISO="build/$ARCH/piux.iso"
+# Another output directory keeps a separate build and a separate disk:
+#   BUILD_DIR=build/test ./fast-all.sh
+export BUILD_DIR="${BUILD_DIR:-build}"
+DISK="$BUILD_DIR/ext2.img"
+ISO="$BUILD_DIR/$ARCH/piux.iso"
 QEMU_BIN="qemu-system-i386"
 
-# The ISO path follows the selected port (build/<arch>/piux.iso) and the
+# The ISO path follows the selected port ($BUILD_DIR/<arch>/piux.iso) and the
 # emulator follows the port's ISA. Only x86 (i386) exists for now; a new port
 # also needs its own emulator line here and in the Makefile's `run` target.
 if [[ "$ARCH" != "x86" ]]; then

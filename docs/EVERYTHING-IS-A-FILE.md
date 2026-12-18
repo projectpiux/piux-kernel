@@ -36,15 +36,15 @@ goes stale:
 
 | File | Contents |
 |---|---|
-| `/proc/uptime` | seconds since boot (`centiseconds`) |
-| `/proc/meminfo` | `MemTotal`, `MemFree`, kernel text and lower/upper memory, in kB |
+| `/proc/uptime` | seconds since boot and seconds without any process to run |
+| `/proc/meminfo` | total, free, used and lower/upper memory and the kernel heap in kB; blocks in the kernel heap |
 | `/proc/version` | kernel banner |
 | `/proc/cmdline` | boot command line |
 | `/proc/uname` | simple `key=value` identity lines |
 | `/proc/mounts` | mounted filesystems (`/dev/hda / ext2 rw`, `proc /proc proc ro`, ...) |
 | `/proc/net/dev` | `eth0` MAC and IPv4 configuration, when the NIC is up |
 | `/proc/net/route` | default route |
-| `/proc/<pid>/status` | name, state, pid, ppid, uid, entry point, args |
+| `/proc/<pid>/status` | name, state, pid, ppid, uid, entry point, heap, open files, CPU ticks, switches, args |
 | `/proc/<pid>/cmdline` | argv-style command line |
 | `/proc/<pid>/stat` | pid, comm, state, ppid |
 | `/proc/self/...` | the same entries for the calling process |
@@ -63,7 +63,7 @@ MemFree:        ...
 The core owns only the namespace plumbing; the format code lives in the VFS
 module, keeping the core/module boundary intact:
 
-- `kernel/fs/procfs.c` — descriptor pool, path matching (`/proc` is a directory,
+- `kernel/fs/procfs.c` — open entries, path matching (`/proc` is a directory,
   `/proc/uptime` a file, `/proc/1` a directory, ...) and `/proc/self` resolution.
   It asks a hook for the bytes of one entry.
 - `kernel/fs/vfs.c` — the hook itself (`procfs_write_file`), which formats
@@ -71,8 +71,10 @@ module, keeping the core/module boundary intact:
   character/block semantics live here too.
 - `kernel/fs/vfs_core.c` — core-side dispatch stubs, including
   `vfs_is_regular()`, so callers can tell a device from a regular file.
+- `kernel/core/files.c` — the descriptors that programs see: one table for each
+  process (`docs/PROCESS.md`). Those of the VFS are known to the kernel only.
 - `kernel/core/core_symbols.c` — the kernel symbol table that lets `vfs.mod`
-  reach `procfs_*`, `process_at`, timer and memory counters.
+  reach `procfs_*`, `process_info`, timer and memory counters.
 
 ### Adding an entry
 

@@ -426,6 +426,18 @@ int ext2_read_file(uint32_t inode_num, char *buffer, uint32_t size) {
     return ext2_read_file_range(inode_num, 0, buffer, size);
 }
 
+/* Sectors that one command of the disk driver can read (its count is a byte). */
+#define RUN_MAX_SECTORS 128
+
+/* Blocks from `logical` on, at most `limit`, that follow each other on the disk
+   starting from `physical`. */
+static uint32_t run_length(const ext2_inode_t *inode, uint32_t logical, uint32_t physical, uint32_t limit) {
+    uint32_t count = 1;
+    uint32_t next;
+    while (count < limit && inode_block(inode, logical + count, &next) == 0 && next == physical + count) count++;
+    return count;
+}
+
 int ext2_read_file_range(uint32_t inode_num, uint32_t offset, char *buffer, uint32_t size) {
     ext2_inode_t inode;
     uint32_t wanted;
@@ -441,6 +453,15 @@ int ext2_read_file_range(uint32_t inode_num, uint32_t offset, char *buffer, uint
         if (inode_block(&inode, file_offset / fs.block_size, &physical) < 0) return -1;
         if (physical == 0) {
             memset_safe(buffer + bytes_read, 0, amount);
+        } else if (amount == fs.block_size) {
+            /* Whole blocks go straight to their place, as many as possible with
+               one command. The cache never holds data newer than the disk. */
+            uint32_t sectors = fs.block_size / 512;
+            uint32_t limit = min_u32((wanted - bytes_read) / fs.block_size, RUN_MAX_SECTORS / sectors);
+            uint32_t count = run_length(&inode, file_offset / fs.block_size, physical, limit);
+            if (physical + count > fs.superblock.blocks_count ||
+                ata_read_sectors(physical * sectors, count * sectors, (uint8_t *)buffer + bytes_read) < 0) return -1;
+            amount = count * fs.block_size;
         } else {
             if (ext2_read_block(physical, block_buffer) < 0) return -1;
             memcpy_safe(buffer + bytes_read, block_buffer + block_offset, amount);

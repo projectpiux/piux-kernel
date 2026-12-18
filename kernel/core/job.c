@@ -11,7 +11,8 @@ typedef struct {
     int owner_pid;
     int root_pid;
     int exit_status;
-    int waiter_pid;
+    /* Non-zero while at least one writer is blocked on a full buffer. */
+    int writers_waiting;
     uint32_t head;
     uint32_t count;
     char buffer[JOB_BUFFER_SIZE];
@@ -29,9 +30,9 @@ static job_t *job_by_token(uint32_t token) {
 }
 
 static void job_free(job_t *job) {
-    if (job->waiter_pid) process_wake(job->waiter_pid);
+    if (job->writers_waiting) process_wake_job(job->token);
     job->used = 0;
-    job->waiter_pid = 0;
+    job->writers_waiting = 0;
     job->count = 0;
     job->head = 0;
 }
@@ -70,7 +71,7 @@ uint32_t job_start(int owner_pid, uint32_t flags) {
     job->owner_pid = owner_pid;
     job->root_pid = 0;
     job->exit_status = -1;
-    job->waiter_pid = 0;
+    job->writers_waiting = 0;
     job->head = 0;
     job->count = 0;
     return job->token;
@@ -90,7 +91,7 @@ int job_write_from_process(const char *data, uint32_t size) {
         if (!job) return (int)size;
         space = JOB_BUFFER_SIZE - job->count;
         if (space == 0) {
-            job->waiter_pid = process_getpid();
+            job->writers_waiting = 1;
             process_block_current();
             continue;
         }
@@ -104,9 +105,20 @@ int job_write_from_process(const char *data, uint32_t size) {
     return (int)size;
 }
 
+/* Adds a message of the kernel to the output of a job. It never blocks: what
+   does not fit in the buffer is lost here (the kernel log has it too). */
+void job_append(uint32_t token, const char *text) {
+    job_t *job = job_by_token(token);
+    if (!job) return;
+    while (*text && job->count < JOB_BUFFER_SIZE) {
+        job->buffer[(job->head + job->count) % JOB_BUFFER_SIZE] = *text++;
+        job->count++;
+    }
+}
+
 /*
- * Non-blocking collection for the owner. Copies up to capacity bytes, wakes a
- * blocked writer if room was freed, and reports whether the root process has
+ * Non-blocking collection for the owner. Copies up to capacity bytes, wakes the
+ * blocked writers if room was freed, and reports whether the root process has
  * finished. A finished job whose output is fully drained is released here.
  * Returns the number of bytes copied, or -1 for an unknown or foreign token.
  */
@@ -128,9 +140,9 @@ int job_poll(uint32_t token, int owner_pid, char *buffer, uint32_t capacity,
         job->head = (job->head + 1) % JOB_BUFFER_SIZE;
         job->count--;
     }
-    if (job->waiter_pid && job->count < JOB_BUFFER_SIZE) {
-        process_wake(job->waiter_pid);
-        job->waiter_pid = 0;
+    if (job->writers_waiting && job->count < JOB_BUFFER_SIZE) {
+        job->writers_waiting = 0;
+        process_wake_job(job->token);
     }
     *exited = job->exited;
     *exit_status = job->exit_status;

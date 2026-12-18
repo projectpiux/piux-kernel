@@ -1,5 +1,6 @@
 # Build artifacts (build/<arch>/ per port, ISO included)
 build/
+build-*/
 *.iso
 *.img
 *.o

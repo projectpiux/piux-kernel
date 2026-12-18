@@ -55,6 +55,15 @@ int pmm_frame_is_managed(uint32_t address);
 int pmm_frame_is_free(uint32_t address);
 void memory_pmm_stats(memory_pmm_stats_t *stats);
 
+/* Frames the heap of a process may not take (SYS_BRK): without them a program
+   that allocates without end would leave the kernel unable to create processes
+   or to load modules. Starting a program is not restricted, as its size is
+   fixed and the desktop needs nearly all of a 64 MiB machine. */
+#define MEMORY_KERNEL_RESERVE_FRAMES 256U
+
+/* True when a process heap can take `frames` more and leave the reserve. */
+int memory_heap_frames_available(uint32_t frames);
+
 int memory_range_valid(const void *address, uint32_t size, int user_space);
 int memory_user_range_valid(const void *address, uint32_t size, int writable);
 int memory_address_space_create(memory_address_space_t *address_space);
@@ -65,6 +74,11 @@ int memory_user_map_into(const memory_address_space_t *address_space, uint32_t a
                          uint32_t size, int writable);
 int memory_user_protect_into(const memory_address_space_t *address_space, uint32_t address,
                              uint32_t size, int writable);
+/* Gives the frames of the range back to the PMM; pages that are not mapped are
+   skipped. Address and size must be page aligned. The page tables stay until
+   the address space is destroyed. */
+int memory_user_unmap_into(const memory_address_space_t *address_space, uint32_t address,
+                           uint32_t size);
 int memory_user_copy_into(const memory_address_space_t *address_space, uint32_t user_address,
                           const void *kernel_buffer, uint32_t size);
 int memory_user_protect(uint32_t address, uint32_t size, int writable);

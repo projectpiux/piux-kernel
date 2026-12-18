@@ -10,7 +10,6 @@
 #include "memory.h"
 
 #define MODULE_FILE_MAX   (256u * 1024u)
-#define MODULE_ARENA_MAX  (4u * 1024u * 1024u)
 
 #define ET_REL        1
 #define EM_386        3
@@ -172,13 +171,8 @@ int module_register_core_symbols(const char *const *names,
 }
 
 static module_image_t images[MODULE_MAX];
-static uint8_t *module_arena;
-static uint32_t module_arena_used;
 
 void module_init(void) {
-    /* Page aligned, as the bump heap used to return it. */
-    module_arena = (uint8_t *)kmalloc_aligned(MODULE_ARENA_MAX, PAGE_SIZE);
-    module_arena_used = 0;
     ksym_count = 0;
     for (int index = 0; index < MODULE_MAX; index++) {
         images[index].state = MODULE_STATE_EMPTY;
@@ -188,17 +182,6 @@ void module_init(void) {
         images[index].base = 0;
         images[index].size = 0;
         images[index].entry = 0;
-    }
-}
-
-static uint8_t *arena_allocate(uint32_t size) {
-    uint32_t aligned = (size + 15u) & ~15u;
-    if (!module_arena) return 0;
-    if (module_arena_used + aligned > MODULE_ARENA_MAX) return 0;
-    {
-        uint8_t *result = module_arena + module_arena_used;
-        module_arena_used += aligned;
-        return result;
     }
 }
 
@@ -499,6 +482,51 @@ static void register_exports(elf_view_t *view, int slot) {
 
 static int load_module_file(const char *name, int depth, char *detail);
 
+/* Copies the sections into `image`, relocates them and loads the modules they
+   need. Returns 0, 1 if the module is loaded already, or a negative error. */
+static int prepare_image(elf_view_t *view, uint8_t *image, int depth, char *detail) {
+    int result;
+    view_build_image(view, image);
+    result = view_descriptor(view, detail);
+    if (result < 0) {
+        if (!detail[0]) text_copy(detail, "no piux_module_descriptor", 64);
+        return result;
+    }
+    if (module_find(view->descriptor->name)) return 1;
+    if (depth > MODULE_MAX) {
+        text_copy(detail, "dependency chain too deep", 64);
+        return -1;
+    }
+
+    result = apply_relocations(view, detail);
+    if (result < 0) {
+        if (!detail[0]) text_copy(detail, "relocation error", 64);
+        return result;
+    }
+
+    result = view_descriptor(view, detail);
+    if (result < 0) {
+        text_copy(detail, "descriptor lost after relocation", 64);
+        return -1;
+    }
+    result = view_validate(view, detail);
+    if (result < 0) {
+        if (!detail[0]) text_copy(detail, "invalid descriptor", 64);
+        return result;
+    }
+
+    for (uint32_t index = 0; index < view->descriptor->dep_count; index++) {
+        const char *dependency = view->descriptor->deps[index];
+        if (!dependency || !dependency[0]) {
+            text_copy(detail, "invalid dependency list", 64);
+            return -1;
+        }
+        result = load_module_file(dependency, depth + 1, detail);
+        if (result < 0) return result;
+    }
+    return 0;
+}
+
 static int load_image(const char *requested_name, int depth, char *detail) {
     static uint8_t file[MODULE_FILE_MAX];
     char path[PIUX_MODULE_PATH_SIZE];
@@ -532,49 +560,16 @@ static int load_image(const char *requested_name, int depth, char *detail) {
         return -1;
     }
 
-    image = arena_allocate(view.image_size ? view.image_size : 4);
+    /* Page aligned, for the sections that ask for a large alignment. */
+    image = kmalloc_aligned(view.image_size ? view.image_size : 4, PAGE_SIZE);
     if (!image) {
-        text_copy(detail, "module arena full", 64);
+        text_copy(detail, "not enough memory", 64);
         return -1;
     }
-    view_build_image(&view, image);
-
-    result = view_descriptor(&view, detail);
-    if (result < 0) {
-        if (!detail[0]) text_copy(detail, "no piux_module_descriptor", 64);
+    result = prepare_image(&view, image, depth, detail);
+    if (result) {
+        kfree(image);
         return result;
-    }
-    if (module_find(view.descriptor->name)) return 1;
-    if (depth > MODULE_MAX) {
-        text_copy(detail, "dependency chain too deep", 64);
-        return -1;
-    }
-
-    result = apply_relocations(&view, detail);
-    if (result < 0) {
-        if (!detail[0]) text_copy(detail, "relocation error", 64);
-        return result;
-    }
-
-    result = view_descriptor(&view, detail);
-    if (result < 0) {
-        text_copy(detail, "descriptor lost after relocation", 64);
-        return -1;
-    }
-    result = view_validate(&view, detail);
-    if (result < 0) {
-        if (!detail[0]) text_copy(detail, "invalid descriptor", 64);
-        return result;
-    }
-
-    for (uint32_t index = 0; index < view.descriptor->dep_count; index++) {
-        const char *dependency = view.descriptor->deps[index];
-        if (!dependency || !dependency[0]) {
-            text_copy(detail, "invalid dependency list", 64);
-            return -1;
-        }
-        result = load_module_file(dependency, depth + 1, detail);
-        if (result < 0) return result;
     }
 
     images[slot].info = view.descriptor;

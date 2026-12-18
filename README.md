@@ -66,7 +66,7 @@ cd piux-kernel
 bash fast-all.sh
 ```
 
-`fast-all.sh` is an interactive TUI that builds Piux and boots it in QEMU. It can also create a fresh ext2 disk image or open an existing one. To clean previous build output:
+`fast-all.sh` is an interactive TUI that builds Piux and boots it in QEMU. It can also create a fresh ext2 disk image or open an existing one. `BUILD_DIR=build-test bash fast-all.sh` uses another directory for the build and its disk (see `docs/ARCH.md`). To clean previous build output:
 
 ```bash
 # 🧹 Remove all previous build output
@@ -121,7 +121,7 @@ brew install nasm gcc binutils grub xorriso qemu e2fsprogs
 | Resource | Minimum |
 |---|---|
 | CPU | 32-bit x86 / i386-compatible |
-| RAM | 32 MiB |
+| RAM | 32 MiB (64 MiB to use large images) |
 | Disk | 64 MiB |
 | Firmware | BIOS / legacy boot with GRUB Multiboot1 |
 | Video | Multiboot framebuffer with a supported graphics mode |
@@ -210,7 +210,7 @@ Piux ships with PDE, a mouse- and keyboard-driven desktop whose interface and re
 
 **Memory.** The kernel reads the Multiboot memory map and tracks every 4 KiB frame of RAM below 4 GiB in a bitmap, keeping firmware areas, the kernel image and the boot data out of it. The kernel heap behind `kmalloc`/`kfree` reuses and merges freed blocks and checks its headers for corruption. `/proc/meminfo` and `top` report live usage. See [`docs/MEMORY.md`](docs/MEMORY.md).
 
-**Processes.** The kernel provides `int 0x80` syscalls, a kernel/user GDT with TSS, isolated page directories and a preemptive round-robin scheduler for ring3 ELF processes. `/sbin/init.elf` runs as PID 1 and is controlled by `initctl` over the PIUX-IPC/1 mailbox protocol (`docs/INIT.md`); if init is missing the kernel starts a recovery shell. The desktop terminal sends each command line to the kernel shell through a checked syscall. Shell built-ins run as kernel handlers. The coreutils (`ls`, `cat`, `echo`, `touch`, `mkdir`, `setdisplay`) and other programs are user-space ELF files in `/usr/bin`, found through the `PATH` environment variable and run as background jobs, so the desktop keeps responding while they run (see `docs/USERSPACE.md`).
+**Processes.** The kernel provides `int 0x80` syscalls, a kernel/user GDT with TSS, isolated page directories and a preemptive round-robin scheduler for ring3 ELF processes. Each process has its own x87/SSE registers, open files, a heap it grows with `SYS_BRK` and timed sleeps that use no CPU; a program that causes a processor exception is ended without touching the others; the number of processes depends on the RAM (see [`docs/PROCESS.md`](docs/PROCESS.md)). `/sbin/init.elf` runs as PID 1 and is controlled by `initctl` over the PIUX-IPC/1 mailbox protocol (`docs/INIT.md`); if init is missing the kernel starts a recovery shell. The desktop terminal sends each command line to the kernel shell through a checked syscall. Shell built-ins run as kernel handlers. The coreutils (`ls`, `cat`, `echo`, `touch`, `mkdir`, `setdisplay`) and other programs are user-space ELF files in `/usr/bin`, found through the `PATH` environment variable and run as background jobs, so the desktop keeps responding while they run (see `docs/USERSPACE.md`).
 
 **Ports.** CPU-specific code (boot stub, linker script, toolchain flags, architecture description) is isolated under `arch/<name>/`; `make ARCH=<name>` selects the port and builds into `build/<name>/`. Only the `x86` (i386) port exists for now, and the rest of the kernel is shared across ports. See `docs/ARCH.md`.
 

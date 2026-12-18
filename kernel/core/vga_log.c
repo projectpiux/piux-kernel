@@ -21,6 +21,15 @@ static void serial_putc(char character) {
     outb(0x3f8, (uint8_t)character);
 }
 
+/* The port holds 16 characters: a text longer than that has to wait for it. The
+   wait has a limit, since a machine may have a port that never becomes ready. */
+void serial_write(const char *text) {
+    for (; *text; text++) {
+        for (int look = 0; look < 10000 && serial_ready && !(inb(0x3f8 + 5) & 0x20); look++) { }
+        serial_putc(*text);
+    }
+}
+
 typedef __builtin_va_list va_list;
 #define va_start(list, last) __builtin_va_start(list, last)
 #define va_arg(list, type) __builtin_va_arg(list, type)
